@@ -29,8 +29,10 @@ After install, run the start script. It opens `http://localhost:8501` in your br
 1. Upload a WAV, FLAC, MP3, or OGG file
 2. Select a platform preset or adjust sliders manually. **Advanced settings** holds Analog Drift, the output format (WAV or FLAC) and Clean Master
 3. Click **Wash Track**
-4. Listen to the result, view the spectrogram comparison
-5. Download the enhanced file
+4. Listen to the result and open **Processing report** under each track: what the analysis found, what each stage did, and the before/after measurements with a spectrum figure
+5. Download the enhanced file and its report. With several files, the ZIP holds every track with its report
+
+Each file is analysed on its own when it is washed, so a batch of different tracks gets different decisions (stereo width, HF refinement, air restoration). The **Source analysis** panel is only there to look at one file before processing.
 
 ## Running via CLI
 

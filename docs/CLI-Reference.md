@@ -48,8 +48,19 @@ python trackwasher.py <input> <output> [options]
 | `--disable` | `phase` `stereo` `hf` `air` `harmonic` `jitter` `noise` `multiband` `tape` `drift` `glue` `mseq` `clip` `lufs` | Skip one or more stages |
 | `--analyze` | | Print the source analysis report. Exits afterwards if no output file is given |
 | `--clean-master` | | Write an audio-only container: no LIST/INFO, bext, ID3 or tag blocks. The audio is untouched |
+| `--no-report` | | Do not write the processing report |
 
 Before processing, the CLI prints what the analysis decided: the width applied and why it was capped, the strength of the high-frequency side steadying, any lowering of the HF refinement on a dark source, and the air dosage.
+
+## Processing report
+
+Every run writes two files next to the output: `<output>_report.md` and `<output>_report.png`.
+
+- **Source analysis**: what the file revealed before processing
+- **What was done**: one line per stage, with the value applied and every automatic decision (width lowered and why, HF refinement lowered on a dark source, air dosage or bypass, stages switched off)
+- **Before / after**: loudness, true peak, crest, band limit, highs against mids, correlation, side/mid level, mono loss, DC offset
+- **Containers**: chunks and tags of the source, chunks of the output
+- **Figure**: average spectrum and L/R correlation per band, source against output
 
 ## Examples
 

@@ -1,6 +1,6 @@
 # ============================================================
 #  trackwasher.py  —  Pre-mastering & audio enhancement for AI-generated music
-#  Version 3.6
+#  Version 3.7
 #
 #  INSTALL:
 #    pip install numpy scipy soundfile streamlit pyloudnorm matplotlib pydub
@@ -36,6 +36,8 @@
 #  EXPORT:
 #    Output format follows the extension (.wav or .flac). --clean-master rewrites
 #    the container with audio chunks only.
+#    Every run writes <output>_report.md and .png: source analysis, what each stage
+#    did, before/after measurements and spectrum (--no-report to skip).
 # ============================================================
 
 import numpy as np
@@ -45,6 +47,8 @@ import argparse
 import sys
 import os
 import tempfile
+
+__version__ = "3.7"
 
 
 # ────────────────────────────────────────────────────────────
@@ -1085,8 +1089,8 @@ def _build_suggestions(r: dict) -> list:
     walled = air_dosage(bl, r["sample_rate"], 1.0) > 0
     if dark_profile(r):
         s.append(f"HF refinement: start at {HF_DARK_INTENSITY:.2f} or below, the source is already dark.")
-    elif walled:
-        s.append("HF refinement: keep it at 0.3 or below. There is nothing above the wall to smooth.")
+    elif walled and bl["cutoff_hz"] < 13000.0:
+        s.append("HF refinement: leave it low. It works above 12 kHz and the source has next to nothing there.")
     if walled:
         s.append(f"Air restoration: rebuilds harmonics above {bl['cutoff_hz']/1000:.1f} kHz, "
                  f"dosed on the {bl['drop_db']:.0f} dB drop. 0.4 to 0.6 is a natural amount.")
@@ -1599,6 +1603,179 @@ def _read_audio_bytes(raw: bytes, name: str = "") -> tuple[np.ndarray, int]:
 
 
 # ────────────────────────────────────────────────────────────
+#  PROCESSING REPORT
+# ────────────────────────────────────────────────────────────
+
+STAGE_NAMES = {
+    "phase": "Stereo depth", "stereo": "Adaptive stereo", "hf": "HF refinement",
+    "air": "Air restoration", "harmonic": "Harmonic enrichment", "jitter": "Timing humanizer",
+    "noise": "Ambience shaping", "multiband": "Multiband compressor", "tape": "Tape saturation",
+    "drift": "Analog drift", "glue": "Glue compressor", "mseq": "Mid/Side EQ",
+    "clip": "Soft clipper", "lufs": "LUFS normalization",
+}
+
+
+def list_container_chunks(path: str) -> list:
+    """Names of the chunks (WAV) or metadata blocks (FLAC) in a file, in order."""
+    names = []
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            head = fh.read(12)
+            if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+                pos = 12
+                while pos + 8 <= size:
+                    fh.seek(pos)
+                    hdr = fh.read(12)
+                    if len(hdr) < 8:
+                        break
+                    name = hdr[:4].decode("latin-1", "replace").strip() or "?"
+                    if hdr[:4] == b"LIST" and len(hdr) == 12:
+                        name = f"LIST/{hdr[8:12].decode('latin-1', 'replace').strip()}"
+                    names.append(name)
+                    csize = int.from_bytes(hdr[4:8], "little")
+                    pos += 8 + csize + (csize % 2)
+            elif head[:4] == b"fLaC":
+                pos, last = 4, False
+                while not last and pos + 4 <= size:
+                    fh.seek(pos)
+                    hdr = fh.read(4)
+                    last = bool(hdr[0] & 0x80)
+                    names.append(_FLAC_BLOCK_NAMES.get(hdr[0] & 0x7F, f"block {hdr[0] & 0x7F}"))
+                    pos += 4 + int.from_bytes(hdr[1:4], "big")
+            elif head[:3] == b"ID3":
+                names.append("ID3v2")
+    except Exception:
+        pass
+    return names
+
+
+def _fmt(value, pattern: str = "{:+.2f}", missing: str = "n/a") -> str:
+    if value is None or (isinstance(value, float) and (np.isnan(value) or np.isinf(value))):
+        return missing
+    return pattern.format(value)
+
+
+def make_report_figure(source: dict, output: dict):
+    """Source against output: average spectrum on the left, L/R correlation per band on the right."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, (ax, ax2) = plt.subplots(1, 2, figsize=(14, 4.2), dpi=110, gridspec_kw={"width_ratios": [3, 2]})
+    fig.patch.set_facecolor("#0e1117")
+    top = -200.0
+    for report, color, label in ((source, "#8a8fa3", "Source"), (output, "#ff4b4b", "Output")):
+        f, db = report.get("_freqs"), report.get("_spectrum_db")
+        if f is None or db is None:
+            continue
+        ax.semilogx(f[1:], db[1:], color=color, linewidth=1.2, label=label)
+        top = max(top, float(np.max(db)))
+    cut = (source.get("band_limit") or {}).get("cutoff_hz")
+    if cut and (source.get("band_limit") or {}).get("brickwall"):
+        ax.axvline(cut, color="#ffd166", linestyle="--", linewidth=1.0)
+        ax.text(cut * 0.97, top - 6, f"source limit {cut / 1000:.1f} kHz", color="#ffd166", fontsize=8, ha="right")
+    ax.set_xlim(20, source["sample_rate"] / 2)
+    ax.set_ylim(top - 110, top + 5)
+    ax.set_title("Average spectrum", color="white", fontsize=12, fontweight="bold")
+    ax.set_xlabel("Frequency (Hz)", color="#aaa", fontsize=9)
+    ax.set_ylabel("Level (dB)", color="#aaa", fontsize=9)
+
+    names = [b["name"] for b in source.get("bands", [])]
+    if names:
+        x = np.arange(len(names))
+        ax2.bar(x - 0.2, [b["corr"] for b in source["bands"]], 0.4, color="#8a8fa3", label="Source")
+        ax2.bar(x + 0.2, [b["corr"] for b in output.get("bands", source["bands"])], 0.4, color="#ff4b4b", label="Output")
+        ax2.axhline(0, color="#666", linewidth=0.8)
+        ax2.set_xticks(x)
+        ax2.set_xticklabels(names, rotation=30, ha="right", color="#aaa", fontsize=8)
+        ax2.set_ylim(-1, 1.05)
+    ax2.set_title("L/R correlation per band", color="white", fontsize=12, fontweight="bold")
+    for axis in (ax, ax2):
+        axis.set_facecolor("#0e1117")
+        axis.tick_params(colors="#888", labelsize=8)
+        axis.grid(True, which="both", color="#333", linewidth=0.4)
+        axis.legend(facecolor="#0e1117", edgecolor="#333", labelcolor="#ccc", fontsize=8, loc="lower left")
+    fig.tight_layout(pad=1.5)
+    return fig
+
+
+def format_wash_report(ctx: dict) -> str:
+    """Markdown report of one run: what the source was, what was done, what came out."""
+    from datetime import datetime
+
+    src, out = ctx["source_analysis"], ctx.get("output_analysis")
+    labels = {"ok": "ok", "check": "**check**", "issue": "**issue**"}
+    md = [
+        f"# TrackWasher {__version__} - processing report",
+        "",
+        f"- **Source:** {ctx['source_name']}",
+        f"- **Output:** {ctx['output_name']} ({ctx['output_format']}, {ctx['sample_rate']} Hz, {ctx['duration_s']:.1f} s)",
+        f"- **Generated:** {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+        "",
+        "## Source analysis",
+        "",
+        f"{src['channels']} channels, {src['sample_rate']} Hz, {src['duration_s']:.1f} s "
+        f"(analysed on {src['analysed_s']:.0f} s). Peak {src['peak_dbfs']:+.1f} dBFS, "
+        f"true peak {src['true_peak_dbtp']:+.2f} dBTP, crest {src['crest_db']:.1f} dB.",
+        "",
+    ]
+    md += [f"- {labels.get(level, level)}: {text}" for level, text in src.get("findings", [])]
+    if ctx.get("figure_name"):
+        # Angle brackets keep the link valid when the name has spaces or parentheses.
+        md += ["", f"![Average spectrum and L/R correlation, source against output](<{ctx['figure_name']}>)"]
+
+    md += ["", "## What was done", "", "| # | Stage | Setting and decisions |", "|---|---|---|"]
+    for i, key in enumerate(STAGE_KEYS):
+        if key == "lufs":
+            md.append(f"| | DC blocker | {ctx['dc_note']} |")
+        md.append(f"| {i + 1} | {STAGE_NAMES[key]} | {ctx['stage_notes'][key]} |")
+
+    if out:
+        def band(report, name, field):
+            hit = next((b for b in report.get("bands", []) if b["name"] == name), None)
+            return hit[field] if hit else None
+
+        def wall(report):
+            bl = report.get("band_limit") or {}
+            if not bl.get("cutoff_hz"):
+                return "n/a"
+            return f"{bl['cutoff_hz'] / 1000:.1f} kHz" + (f" ({bl['drop_db']:.0f} dB drop)" if bl.get("brickwall") else "")
+
+        rows = [
+            ("Integrated loudness, whole file", _fmt(ctx["lufs_before"], "{:.1f} LUFS"), _fmt(ctx["lufs_after"], "{:.1f} LUFS")),
+            ("True peak", _fmt(src["true_peak_dbtp"], "{:+.2f} dBTP"), _fmt(out["true_peak_dbtp"], "{:+.2f} dBTP")),
+            ("Crest factor", _fmt(src["crest_db"], "{:.1f} dB"), _fmt(out["crest_db"], "{:.1f} dB")),
+            ("Spectrum reaches", wall(src), wall(out)),
+            ("Highs against mids (6-12 kHz / 0.5-2 kHz)", _fmt(src.get("hf_balance_db"), "{:+.1f} dB"), _fmt(out.get("hf_balance_db"), "{:+.1f} dB")),
+            ("L/R correlation", _fmt(src.get("correlation")), _fmt(out.get("correlation"))),
+            ("Side/Mid level", _fmt(src.get("side_mid_db"), "{:+.1f} dB"), _fmt(out.get("side_mid_db"), "{:+.1f} dB")),
+            ("Correlation below 120 Hz", _fmt(band(src, "20-120 Hz", "corr")), _fmt(band(out, "20-120 Hz", "corr"))),
+            ("Correlation 6-12 kHz", _fmt(band(src, "6-12 kHz", "corr")), _fmt(band(out, "6-12 kHz", "corr"))),
+            ("HF image instability", _fmt(src.get("hf_phase_instability"), "{:.2f}"), _fmt(out.get("hf_phase_instability"), "{:.2f}")),
+            ("Mono fold-down loss", _fmt(src.get("mono_loss_db"), "{:.2f} dB"), _fmt(out.get("mono_loss_db"), "{:.2f} dB")),
+            ("DC offset", _fmt(src.get("dc_offset"), "{:+.5f}"), _fmt(out.get("dc_offset"), "{:+.5f}")),
+        ]
+        md += ["", "## Before / after", "", "| Measurement | Source | Output |", "|---|---|---|"]
+        md += [f"| {name} | {a} | {b} |" for name, a, b in rows]
+        if src["duration_s"] > src["analysed_s"] + 0.5:
+            md += ["", f"All rows but the first are measured on the middle {src['analysed_s']:.0f} s of the file."]
+
+    md += ["", "## Containers", "", "| | Source | Output |", "|---|---|---|",
+           f"| Chunks | {', '.join(ctx['source_chunks']) or 'not a WAV/FLAC container'} | {', '.join(ctx['output_chunks']) or 'n/a'} |"]
+    tags = "; ".join(f"{k}: {v}" for k, v in list((ctx.get("source_tags") or {}).items())[:12]).replace("|", "/")
+    md.append(f"| Tags | {tags or 'none'} | none |")
+    if ctx["clean_removed"] is None:
+        clean = "off"
+    else:
+        clean = "on, removed " + ", ".join(ctx["clean_removed"]) if ctx["clean_removed"] else "on, container was already audio-only"
+    md += ["", f"Clean master: {clean}.", "",
+           "The output is a new render: tags and provenance chunks of the source are not carried over. "
+           "Declare AI-generated content to your distributor where it asks.", ""]
+    return "\n".join(md)
+
+
+# ────────────────────────────────────────────────────────────
 #  MAIN PIPELINE
 # ────────────────────────────────────────────────────────────
 
@@ -1627,6 +1804,8 @@ def wash_track(
     clean_master: bool = False,
     analysis: dict | None = None,
     hf_auto: bool = False,
+    report_path: str | None = None,
+    source_name: str | None = None,
 ) -> str | tuple[str, np.ndarray, np.ndarray, int, float, float]:
     """Run the chain and write output_path (.wav or .flac, 16-bit).
 
@@ -1634,6 +1813,8 @@ def wash_track(
     `analysis`); the report steers the stereo and air stages. With hf_auto,
     hf_intensity is a starting point that drops to 0.30 on a dark source.
     With clean_master the written file keeps its audio chunks only.
+    With report_path (a .md file), a Markdown report of the run is written there,
+    with a .png figure of the same name next to it.
     """
 
     if not os.path.exists(input_path):
@@ -1655,6 +1836,7 @@ def wash_track(
         analysis = analyze_source(audio, sr)
     band_limit = analysis.get("band_limit")
     stereo_plan = plan_stereo(analysis, stereo_width)
+    hf_requested = hf_intensity
 
     def stage_on(key: str) -> bool:
         return enabled_stages is None or enabled_stages.get(key, True)
@@ -1737,12 +1919,91 @@ def wash_track(
     sf.write(output_path, audio, sr, subtype='PCM_16')
     removed = clean_master_file(output_path) if clean_master else None
 
+    if report_path:
+        def note(key: str, text: str) -> str:
+            if not stage_on(key):
+                return "off"
+            return text
+
+        width_note = f"width {stereo_plan['requested']:.2f}"
+        if stereo_plan["width"] < stereo_plan["requested"]:
+            width_note += f" lowered to {stereo_plan['width']:.2f} ({stereo_plan['reason']})"
+        width_note += f"; mono below {BASS_MONO_HZ:.0f} Hz"
+        if stereo_plan["side_smoothing"] > 0:
+            width_note += f"; HF side steadying {stereo_plan['side_smoothing']:.0%}"
+        hf_note = f"{hf_intensity:.2f}"
+        if hf_intensity < hf_requested:
+            hf_note = (f"{hf_requested:.2f} lowered to {hf_intensity:.2f} "
+                       f"(dark source, highs {analysis['hf_balance_db']:.1f} dB under mids)")
+        dose = air_dosage(band_limit, sr, air_intensity)
+        if dose > 0.01:
+            air_note = (f"{air_intensity:.2f}; wall at {band_limit['cutoff_hz'] / 1000:.1f} kHz, "
+                        f"{band_limit['drop_db']:.0f} dB drop, dosage {dose:.0%}")
+        else:
+            air_note = f"{air_intensity:.2f}; bypassed, no wall under {AIR_MAX_CUTOFF_HZ / 1000:.1f} kHz to rebuild"
+        drift_note = "off"
+        if drift_intensity > 0:
+            drift_note = f"{drift_intensity:.2f}; pitch drift up to {DRIFT_MAX_PITCH_DEV * min(drift_intensity, 1.0):.3%}"
+        stage_notes = {
+            "phase": note("phase", f"{phase_intensity:.2f}"),
+            "stereo": note("stereo", width_note),
+            "hf": note("hf", hf_note),
+            "air": note("air", air_note),
+            "harmonic": note("harmonic", f"{harmonic_intensity:.2f}"),
+            "jitter": note("jitter", f"{jitter_intensity:.2f}"),
+            "noise": note("noise", f"{noise_intensity:.2f}"),
+            "multiband": note("multiband", f"{multiband_intensity:.2f}"),
+            "tape": note("tape", f"{tape_intensity:.2f}"),
+            "drift": note("drift", drift_note),
+            "glue": note("glue", f"{glue_intensity:.2f}"),
+            "mseq": note("mseq", f"{mseq_intensity:.2f}"),
+            "clip": note("clip", f"{clip_intensity:.2f}"),
+            "lufs": note("lufs", f"target {target_lufs:.1f} LUFS, true peak ceiling -1 dBTP"),
+        }
+        try:
+            with open(input_path, "rb") as fh:
+                source_tags = read_container_metadata(fh.read(8 * 1024 * 1024))
+        except OSError:
+            source_tags = {}
+        info = sf.info(output_path)
+        output_analysis = analyze_source(audio, sr)
+        figure_path = os.path.splitext(report_path)[0] + ".png"
+        try:
+            import matplotlib.pyplot as plt
+            fig = make_report_figure(analysis, output_analysis)
+            fig.savefig(figure_path, facecolor=fig.get_facecolor())
+            plt.close(fig)
+        except Exception:
+            figure_path = None      # the report stays useful without its picture
+        report_text = format_wash_report({
+            "figure_name": os.path.basename(figure_path) if figure_path else None,
+            "source_name": source_name or os.path.basename(input_path),
+            "output_name": os.path.basename(output_path),
+            "output_format": f"{info.format} {info.subtype}",
+            "sample_rate": sr,
+            "duration_s": len(audio) / sr,
+            "source_analysis": analysis,
+            "output_analysis": output_analysis,
+            "source_chunks": list_container_chunks(input_path),
+            "source_tags": source_tags,
+            "stage_notes": stage_notes,
+            "dc_note": f"{DC_BLOCK_HZ:.0f} Hz high-pass" if processed else "not needed, no stage ran",
+            "lufs_before": lufs_before,
+            "lufs_after": lufs_after,
+            "output_chunks": list_container_chunks(output_path),
+            "clean_removed": removed,
+        })
+        with open(report_path, "w", encoding="utf-8") as fh:
+            fh.write(report_text)
+
     if verbose:
         if removed is not None:
             print(f"  Clean    : {'removed ' + ', '.join(removed) if removed else 'container already audio-only'}")
         lufs_b = f"{lufs_before:.1f}" if not np.isinf(lufs_before) else "N/A"
         lufs_a = f"{lufs_after:.1f}" if not np.isinf(lufs_after) else "N/A"
         print(f"  LUFS     : {lufs_b} -> {lufs_a}")
+        if report_path:
+            print(f"  Report   : {report_path}")
         print(f"\n  Done -> {output_path}\n")
 
     if return_before_after:
@@ -1773,14 +2034,22 @@ def wash_track_bytes(
     clean_master: bool = False,
     out_format: str = "wav",
     analysis: dict | None = None,
-) -> tuple[bytes, int, float, np.ndarray, np.ndarray, float, float]:
-    """Process from bytes, return (output_bytes, sr, duration, audio_before, audio_after, lufs_before, lufs_after)."""
+    hf_auto: bool = False,
+    with_report: bool = False,
+) -> tuple:
+    """Process from bytes, return (output_bytes, sr, duration, audio_before, audio_after, lufs_before, lufs_after).
+
+    With with_report, an eighth item is appended: {"markdown": str, "figure": PNG bytes or None,
+    "name": base name for the report files}. The Markdown refers to the figure as <name>.png.
+    """
     ext = os.path.splitext(filename)[1].lower() or ".wav"
     with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp_in:
         tmp_in.write(input_bytes)
         tmp_in_path = tmp_in.name
 
     tmp_out_path = tmp_in_path + ("_washed.flac" if out_format == "flac" else "_washed.wav")
+    tmp_report_path = tmp_in_path + "_report.md"
+    tmp_figure_path = tmp_in_path + "_report.png"
 
     try:
         result = wash_track(
@@ -1807,6 +2076,9 @@ def wash_track_bytes(
             return_before_after=True,
             clean_master=clean_master,
             analysis=analysis,
+            hf_auto=hf_auto,
+            report_path=tmp_report_path if with_report else None,
+            source_name=filename,
         )
         _, audio_before, audio_after, sr, lufs_before, lufs_after = result
         duration = len(audio_after) / sr
@@ -1814,9 +2086,22 @@ def wash_track_bytes(
         with open(tmp_out_path, "rb") as f:
             out_bytes = f.read()
 
+        if with_report:
+            with open(tmp_report_path, "r", encoding="utf-8") as f:
+                report_text = f.read()
+            # The temp names mean nothing to the reader: show the names the files will carry.
+            stem = os.path.splitext(filename)[0] + "_washed"
+            report_text = report_text.replace(os.path.basename(tmp_out_path), stem + "." + ("flac" if out_format == "flac" else "wav"))
+            report_text = report_text.replace(os.path.basename(tmp_figure_path), stem + "_report.png")
+            figure = None
+            if os.path.exists(tmp_figure_path):
+                with open(tmp_figure_path, "rb") as f:
+                    figure = f.read()
+            report = {"markdown": report_text, "figure": figure, "name": stem + "_report"}
+            return out_bytes, sr, duration, audio_before, audio_after, lufs_before, lufs_after, report
         return out_bytes, sr, duration, audio_before, audio_after, lufs_before, lufs_after
     finally:
-        for p in (tmp_in_path, tmp_out_path):
+        for p in (tmp_in_path, tmp_out_path, tmp_report_path, tmp_figure_path):
             if os.path.exists(p):
                 os.unlink(p)
 
@@ -1871,12 +2156,16 @@ def launch_streamlit():
         if uploaded_files:
             with st.expander("Source analysis", expanded=False):
                 st.caption(
-                    "Measures what the file reveals about itself before any processing. "
-                    "Read-only: the source file is not modified. The same measurements steer "
-                    "the Stereo Width and Air Restoration stages when you wash the track."
+                    "A look at one file before processing. Read-only: the source is not modified. "
+                    "You do not need to run it: every file is analysed on its own when it is washed, "
+                    "the result steers its stereo, HF and air stages, and it is written in its report."
                 )
-                if st.button("Analyse source", use_container_width=True, key="btn_analyse"):
-                    target = uploaded_files[0]
+                target = uploaded_files[0]
+                if len(uploaded_files) > 1:
+                    names = [f.name for f in uploaded_files]
+                    picked = st.selectbox("File to analyse", names, key="analyse_target")
+                    target = uploaded_files[names.index(picked)]
+                if st.button("Analyse source", key="btn_analyse"):
                     with st.spinner(f"Analysing {target.name}..."):
                         raw = target.getvalue()
                         adata, asr = _read_audio_bytes(raw, target.name)
@@ -1893,7 +2182,7 @@ def launch_streamlit():
                     am2.metric("Crest", f"{rep['crest_db']:.1f} dB")
                     am3.metric("Loudness", f"{rep['lufs']:.1f} LUFS" if rep.get("lufs") is not None else "n/a")
                     try:
-                        st.pyplot(make_analysis_figure(rep), use_container_width=True)
+                        st.pyplot(make_analysis_figure(rep), width="stretch")
                     except Exception:
                         pass
                     for level, text in rep.get("findings", []):
@@ -1947,7 +2236,7 @@ def launch_streamlit():
         sc1, sc2 = st.columns([0.7, 0.3])
         save_name = sc1.text_input("Preset name", value="", placeholder="My Preset",
                                    label_visibility="collapsed", key="save_preset_name")
-        save_btn = sc2.button("Save Preset", use_container_width=True, key="save_preset_btn")
+        save_btn = sc2.button("Save Preset", width="stretch", key="save_preset_btn")
 
         del_preset_btn = False
         if preset_name in user_presets:
@@ -1973,16 +2262,10 @@ def launch_streamlit():
 
         c1, c2 = st.columns([0.07, 0.93])
         en_hf = c1.checkbox("On", value=True, label_visibility="collapsed", key="en_hf", help="Enable/disable this stage")
-        # A dark source gets a lower starting point once it has been analysed.
-        _rep = st.session_state.get("analysis")
-        _hf_dark = bool(uploaded_files) and bool(_rep) and _rep.get("_name") == uploaded_files[0].name \
-            and plan_hf(_rep, preset_vals["hf"]) < preset_vals["hf"]
-        hf_i = c2.slider("HF Refinement", 0.0, 1.0, plan_hf(_rep, preset_vals["hf"]) if _hf_dark else preset_vals["hf"], 0.05,
-                          help="Evens out harsh bursts above 12kHz while keeping the average level of the highs. After a source analysis, "
-                               "a dark source lowers the starting value to 0.30.", disabled=not en_hf)
-        if _hf_dark:
-            c2.caption(f"Starting value lowered from {preset_vals['hf']:.2f} to {HF_DARK_INTENSITY:.2f}: "
-                       f"the analysis found a dark source.")
+        hf_i = c2.slider("HF Refinement", 0.0, 1.0, preset_vals["hf"], 0.05,
+                          help="Evens out harsh bursts above 12kHz while keeping the average level of the highs. "
+                               "On a dark source it is lowered to 0.30 per file, unless you switch that off "
+                               "in Advanced settings.", disabled=not en_hf)
 
         c1, c2 = st.columns([0.07, 0.93])
         en_air = c1.checkbox("On", value=True, label_visibility="collapsed", key="en_air", help="Enable/disable this stage")
@@ -2048,6 +2331,11 @@ def launch_streamlit():
                                 help="Tape/clock instability: pitch drift up to 0.18 % at 1.00 (0.05 % at 0.30), "
                                      "plus a soft saturation. Loosens a rigid render and helps the mix hold "
                                      "together. Off by default.", disabled=not en_drift)
+            hf_auto = st.checkbox(
+                "Lower HF refinement on dark sources", value=True, key="hf_auto",
+                help="Each file is analysed when it is washed. When its highs sit more than 10 dB under "
+                     "its mids, HF Refinement is limited to 0.30 for that file. Untick to apply the "
+                     "slider value to every file as it is.")
             st.markdown('<p class="section-label">Export</p>', unsafe_allow_html=True)
             out_format = st.selectbox("Output format", ["WAV", "FLAC"], index=0, key="out_format",
                                       help="Both are written at 16-bit, at the source sample rate.").lower()
@@ -2092,9 +2380,9 @@ def launch_streamlit():
         has_files = len(uploaded_files) > 0
         is_batch = len(uploaded_files) > 1
         bc1, bc2 = st.columns(2)
-        preview_btn = bc1.button("Preview 15s", use_container_width=True, disabled=not has_files)
+        preview_btn = bc1.button("Preview 15s", width="stretch", disabled=not has_files)
         btn_label = f"Wash {len(uploaded_files)} Tracks" if is_batch else "Wash Track"
-        process_btn = bc2.button(btn_label, type="primary", use_container_width=True, disabled=not has_files)
+        process_btn = bc2.button(btn_label, type="primary", width="stretch", disabled=not has_files)
 
     # ── Shared processing kwargs ──
     _proc_kwargs = dict(
@@ -2105,7 +2393,7 @@ def launch_streamlit():
         glue_intensity=glue_i, mseq_intensity=mseq_i,
         clip_intensity=clip_i, target_lufs=lufs_target,
         enabled_stages=enabled_stages,
-        clean_master=clean_master, out_format=out_format,
+        clean_master=clean_master, out_format=out_format, hf_auto=hf_auto,
     )
     out_mime = "audio/flac" if out_format == "flac" else "audio/wav"
 
@@ -2192,9 +2480,9 @@ def launch_streamlit():
 
                 try:
                     raw_bytes = uf.getvalue()
-                    out_bytes, sr, duration, _, _, lb, la = wash_track_bytes(
+                    out_bytes, sr, duration, _, _, lb, la, report = wash_track_bytes(
                         input_bytes=raw_bytes, filename=uf.name,
-                        progress_callback=on_progress, **_proc_kwargs,
+                        progress_callback=on_progress, with_report=True, **_proc_kwargs,
                     )
 
                     out_name = os.path.splitext(uf.name)[0] + "_washed." + out_format
@@ -2204,6 +2492,7 @@ def launch_streamlit():
                     meta_list.append({
                         "name": out_name, "path": tmp.name, "sr": sr, "mime": out_mime,
                         "duration": duration, "lufs_before": lb, "lufs_after": la,
+                        "report": report,
                     })
 
                 except Exception as e:
@@ -2220,6 +2509,9 @@ def launch_streamlit():
                 with zipfile.ZipFile(tmp_zip.name, "w", zipfile.ZIP_DEFLATED) as zf:
                     for m in meta_list:
                         zf.write(m["path"], m["name"])
+                        zf.writestr(m["report"]["name"] + ".md", m["report"]["markdown"])
+                        if m["report"]["figure"]:
+                            zf.writestr(m["report"]["name"] + ".png", m["report"]["figure"])
                 dl_path = tmp_zip.name
                 dl_name = "trackwasher_batch.zip"
 
@@ -2238,13 +2530,13 @@ def launch_streamlit():
                 dl_label = f"Download {st.session_state.washed_dl_name}"
                 dl_mime = meta[0].get("mime", "audio/wav")
             else:
-                dl_label = f"Download all {len(meta)} tracks (ZIP)"
+                dl_label = f"Download all {len(meta)} tracks and reports (ZIP)"
                 dl_mime = "application/zip"
 
             st.download_button(
                 label=dl_label, data=dl_data,
                 file_name=st.session_state.washed_dl_name,
-                mime=dl_mime, use_container_width=True, key="dl_main",
+                mime=dl_mime, width="stretch", key="dl_main",
             )
 
             st.markdown("---")
@@ -2265,6 +2557,24 @@ def launch_streamlit():
                     with open(m["path"], "rb") as f:
                         st.audio(f.read(), format=m.get("mime", "audio/wav"))
                 st.caption(f"{m['sr']} Hz  |  {m['duration']:.2f}s")
+                report = m.get("report")
+                if report:
+                    with st.expander("Processing report"):
+                        if report["figure"]:
+                            st.image(report["figure"])
+                        # The figure is shown above: drop the Markdown line that points to the file.
+                        st.markdown("\n".join(line for line in report["markdown"].splitlines()
+                                              if not line.startswith("![")))
+                        rc1, rc2 = st.columns(2)
+                        rc1.download_button(
+                            "Download report (.md)", data=report["markdown"], file_name=report["name"] + ".md",
+                            mime="text/markdown", key=f"dl_report_{idx}", width="stretch",
+                        )
+                        if report["figure"]:
+                            rc2.download_button(
+                                "Download figure (.png)", data=report["figure"], file_name=report["name"] + ".png",
+                                mime="image/png", key=f"dl_figure_{idx}", width="stretch",
+                            )
                 if idx < len(meta) - 1:
                     st.markdown("---")
 
@@ -2347,6 +2657,8 @@ elif __name__ == "__main__":
                              "(or analyse then process if an output file is given)")
     parser.add_argument("--disable", nargs="+", default=[], choices=STAGE_KEYS,
                         help="Disable specific processing stages")
+    parser.add_argument("--no-report", action="store_true",
+                        help="Do not write the <output>_report.md / .png processing report")
     parser.add_argument("--clean-master", action="store_true",
                         help="Write an audio-only container: no LIST/INFO, bext, ID3 or tag blocks")
 
@@ -2408,6 +2720,7 @@ elif __name__ == "__main__":
             enabled_stages=cli_enabled,
             clean_master=args.clean_master,
             hf_auto=args.hf is None,
+            report_path=None if args.no_report else os.path.splitext(args.output)[0] + "_report.md",
             analysis=_rep if _rep is not None and _rep["channels"] >= 2 else None,
         )
     else:

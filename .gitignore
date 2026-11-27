@@ -11,3 +11,4 @@ __pycache__/
 !.streamlit/config.toml
 user_presets.json
 venv/
+.agents/

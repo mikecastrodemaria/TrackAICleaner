@@ -84,6 +84,8 @@ The Adaptive Stereo stage removes the side below 120 Hz and caps the width when 
 
 Run `python trackwasher.py input.wav --analyze` (or open **Source analysis** in the web UI) before choosing settings. It reports the band limit, the correlation per band, the stability of the high-frequency image, and suggested settings.
 
+You do not have to: the same analysis runs for every file when it is washed, and the processing report written next to each output shows what it found and what the chain did about it. In a batch, read the reports to see which tracks had their width or HF refinement lowered, and which ones got air restoration.
+
 ## Sample Rate
 
 TrackWasher works at the input file's native sample rate. No resampling is performed. For best quality, use the highest quality source available (WAV or FLAC, 44.1kHz or higher).

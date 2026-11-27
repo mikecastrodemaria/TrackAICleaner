@@ -7,7 +7,7 @@ AI music platforms like Suno and Udio produce impressive results, but the raw ou
 [![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://trackaicleaner.streamlit.app)
 [![Try it online](https://img.shields.io/badge/Try%20it%20online-trackaicleaner.streamlit.app-FF4B4B?logo=streamlit&logoColor=white)](https://trackaicleaner.streamlit.app)
 
-![Version](https://img.shields.io/badge/Version-3.6-purple)
+![Version](https://img.shields.io/badge/Version-3.7-purple)
 ![Python](https://img.shields.io/badge/Python-3.9%2B-blue)
 ![License](https://img.shields.io/badge/License-CC%20BY--NC%204.0-green)
 
@@ -174,6 +174,7 @@ CLI: `--preset suno`, `--preset udio`, `--preset generic`, or `--preset light`. 
 |---|---|---|---|
 | Output format | extension of the output file (`.wav` or `.flac`) | WAV | Both are written at 16-bit, at the source sample rate |
 | Clean Master | `--clean-master` | off | Rewrites the file with its audio chunks only: no LIST/INFO, bext, ID3 or tag blocks |
+| Processing report | `--no-report` to skip | on | Writes `<output>_report.md` and `<output>_report.png` next to the output |
 
 > **Note:** The width you set is a maximum. When the source highs are already decorrelated or unstable, the stage lowers it and the CLI prints the reason.
 >
@@ -189,11 +190,12 @@ CLI: `--preset suno`, `--preset udio`, `--preset generic`, or `--preset light`. 
 - **Before/after spectrogram** — visual comparison of the processing effect
 - **Multi-format input** — WAV, FLAC, MP3, OGG; lossless WAV or FLAC output
 - **Clean Master export** — optional audio-only container for delivery
+- **Processing report** — every washed file comes with a Markdown report and a figure: source analysis, what each stage did and why, before/after measurements, spectrum and stereo correlation
 - **Full pre-mastering chain** — multiband compression, tape saturation, glue compressor, Mid/Side EQ, soft clipper, LUFS normalization
 - **A/B preview** — process a 15-second snippet to compare before/after instantly
 - **LUFS metering** — see measured loudness before and after processing for every track
 - **Custom presets** — save and load your own parameter presets
-- **Batch processing** — upload and process multiple tracks at once, download individually or as ZIP
+- **Batch processing** — upload and process multiple tracks at once; each one is analysed and adapted on its own, and the ZIP holds every track with its report
 - **Streamlit web UI** — drag-and-drop interface with real-time progress
 - **CLI** — scriptable processing with full parameter control
 
