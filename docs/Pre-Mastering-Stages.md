@@ -41,17 +41,17 @@ These stages prepare the audio for release with professional mastering technique
 
 **Parameter:** `--drift` (0.0 - 1.0, default: 0.0, off)
 
-**What it does:** Optional. Simulates the slight instability of a tape transport or an analog clock: the pitch drifts by a tiny amount and the signal goes through a soft saturation. It loosens the rigidity of a fully digital render and helps the mix hold together. In the web UI it sits under **Advanced settings**.
+**What it does:** Optional. Simulates the instability of a tape transport or an analog clock: the pitch drifts by a small amount and the signal goes through a soft saturation. It loosens the rigidity of a fully digital render and helps the mix hold together. In the web UI it sits under **Advanced settings**.
 
 **Technical details:**
 - Pitch drift from a slowly moving delay: two wow components (0.55 Hz and 1.3 Hz) and one flutter component (6.3 Hz)
-- Maximum pitch deviation: 0.045 % at full intensity, proportionally less below
-- Both channels share the same drift, so the stereo image does not move
-- Resampled at 2x oversampling with cubic interpolation; about 0.4 dB loss at 19 kHz at full intensity
+- Maximum pitch deviation: 0.18 % at 1.0, proportional below (0.054 % at 0.3, 0.14 % at 0.8)
+- The right channel follows the same drift 2.8 ms later, like two tracks on a slightly skewed head: the channels part by 5 microseconds at most, which leaves the per-band correlation unchanged
+- Resampled at 2x oversampling with cubic interpolation
 - Soft asymmetric tanh saturation, unity gain on quiet signals, blended at intensity x 0.3
 - Fixed seed: the same input and settings always give the same output
 
-**Recommended range:** 0.2 - 0.5. Should be felt rather than heard. Leave it off for material that must stay pitch-exact against other stems.
+**Recommended range:** 0.3 - 0.6. Below 0.3 the drift is under the threshold of hearing; towards 1.0 it becomes an audible cassette-style wobble on sustained notes. Leave it off for material that must stay pitch-exact against other stems.
 
 ---
 
@@ -100,6 +100,8 @@ These stages prepare the audio for release with professional mastering technique
 ---
 
 ## 14. LUFS Normalization
+
+Just before this stage, a zero-phase 10 Hz high-pass removes the small DC offset that the asymmetric saturation stages leave behind (about 0.7 dB down at 20 Hz, nothing measurable from 40 Hz up).
 
 **Parameter:** `--lufs` (-24 to -8, default: -14.0)
 

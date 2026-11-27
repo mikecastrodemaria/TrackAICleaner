@@ -23,7 +23,7 @@ python trackwasher.py <input> <output> [options]
 |---|---|---|---|
 | `--phase` | 0.6 | 0.0 - 1.0 | Stereo depth enrichment |
 | `--stereo` | 1.3 | 1.0 - 2.0 | Maximum stereo width (the analysis may lower it) |
-| `--hf` | 0.5 | 0.0 - 1.0 | High-frequency refinement |
+| `--hf` | 0.5 | 0.0 - 1.0 | High-frequency refinement. When omitted, a dark source lowers the default or preset value to 0.30 |
 | `--air` | 0.5 | 0.0 - 1.0 | Air restoration above the detected band limit |
 | `--harmonic` | 0.25 | 0.0 - 1.0 | Harmonic enrichment |
 | `--jitter` | 0.3 | 0.0 - 1.0 | Timing humanizer |
@@ -35,7 +35,7 @@ python trackwasher.py <input> <output> [options]
 |---|---|---|---|
 | `--multiband` | 0.3 | 0.0 - 1.0 | Multiband compressor |
 | `--tape` | 0.25 | 0.0 - 1.0 | Tape saturation |
-| `--drift` | 0.0 | 0.0 - 1.0 | Analog drift: micro pitch instability + soft saturation (off by default) |
+| `--drift` | 0.0 | 0.0 - 1.0 | Analog drift: pitch instability up to 0.18 % + soft saturation (off by default) |
 | `--glue` | 0.3 | 0.0 - 1.0 | Glue compressor |
 | `--mseq` | 0.25 | 0.0 - 1.0 | Mid/Side EQ |
 | `--clip` | 0.2 | 0.0 - 1.0 | Soft clipper |
@@ -49,7 +49,7 @@ python trackwasher.py <input> <output> [options]
 | `--analyze` | | Print the source analysis report. Exits afterwards if no output file is given |
 | `--clean-master` | | Write an audio-only container: no LIST/INFO, bext, ID3 or tag blocks. The audio is untouched |
 
-Before processing, the CLI prints what the analysis decided: the width applied and why it was capped, the strength of the high-frequency side steadying, and the air dosage.
+Before processing, the CLI prints what the analysis decided: the width applied and why it was capped, the strength of the high-frequency side steadying, any lowering of the HF refinement on a dark source, and the air dosage.
 
 ## Examples
 

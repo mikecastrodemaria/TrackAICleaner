@@ -52,7 +52,9 @@ Before the chain runs, TrackWasher analyses the source: where the spectrum stops
 - Low band passes through untouched
 - Intensity controls the dry/wet blend of the smoothed high band
 
-**Recommended range:** 0.3 - 0.7. This is one of the most impactful stages for overall polish. Higher values give a silkier top end.
+**Dark sources:** the analysis compares the energy of the 6-12 kHz band with the midrange (500 Hz-2 kHz). When the highs sit more than 10 dB under the mids, the source is flagged as dark and the starting value drops to 0.30: on the CLI when `--hf` is not given, in the web UI once you have run **Source analysis**. A value you set yourself is always used as is.
+
+**Recommended range:** 0.3 - 0.7. This is one of the most impactful stages for overall polish. Higher values give a silkier top end, at the cost of some brightness.
 
 ---
 
@@ -66,10 +68,11 @@ Before the chain runs, TrackWasher analyses the source: where the spectrum stops
 - Source band: the octave under the cutoff (8-16 kHz for a wall at 16 kHz, lower when the wall is lower)
 - Soft polynomial waveshaper at 2x oversampling: x² for even harmonics, x³ for odd ones, normalized by the signal envelope so quiet passages get their share
 - High-pass at the detected cutoff: only what lands above the wall is added, nothing changes below it
-- Dosage = intensity x severity, where severity goes from 0 at a 12 dB drop to 1 at a 40 dB drop
+- Trigger: a wall below 18.5 kHz with a drop of more than 20 dB. A spectrum that already reaches 18.5 kHz or more is left alone, since anything added would be ultrasonic
+- Dosage = intensity x severity, where severity rises with the drop and reaches 1 at 40 dB
 - Level: 20 dB (hint of air) to 8 dB (full rebuild) below the 3 kHz of real content under the wall
 - The side of the generated air is halved, so the rebuilt top stays mono-compatible
-- No wall detected: the stage passes the audio through untouched. A second pass over an already restored file therefore does nothing
+- No such wall: the stage passes the audio through untouched. A second pass over an already restored file therefore does nothing
 
 **Recommended range:** 0.4 - 0.6 for a natural amount. Higher values give a brighter, more open top end.
 

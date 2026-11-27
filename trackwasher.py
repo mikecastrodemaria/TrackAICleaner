@@ -26,11 +26,12 @@
 #    ── Pre-Mastering ──
 #    8.  Multiband compressor   : tightens dynamics per frequency band
 #    9.  Tape saturation        : emulates analog tape warmth and character
-#    10. Analog drift           : optional, off by default (micro pitch drift + soft saturation)
+#    10. Analog drift           : optional, off by default (pitch drift up to 0.18 % + soft saturation)
 #    11. Glue compressor        : gentle bus compression for mix cohesion
 #    12. Mid/Side EQ            : surgical spatial frequency shaping
 #    13. Soft clipper            : transparent loudness maximizer
 #    14. LUFS normalization     : loudness normalization + true peak limiting
+#    A 10 Hz DC blocker runs just before stage 14.
 #
 #  EXPORT:
 #    Output format follows the extension (.wav or .flac). --clean-master rewrites
@@ -806,6 +807,18 @@ def _wall_knee(f: np.ndarray, db: np.ndarray, centre: float, span: float) -> flo
     return float(round(alive.max() / 100.0) * 100.0) if alive.size else float(centre)
 
 
+def _hf_balance_db(f, spectrum_db) -> float | None:
+    """Energy of the 6-12 kHz band relative to 500 Hz-2 kHz, from the average spectrum."""
+    if f is None or spectrum_db is None or f[-1] < 12000.0:
+        return None
+    power = 10.0 ** (np.asarray(spectrum_db) / 10.0)
+    highs = float(np.sum(power[(f >= 6000.0) & (f < 12000.0)]))
+    mids = float(np.sum(power[(f >= 500.0) & (f < 2000.0)]))
+    if mids <= 0 or highs <= 0:
+        return None
+    return 10.0 * np.log10(highs / mids)
+
+
 def _true_peak_db(audio: np.ndarray, sr: int) -> float:
     """Inter-sample peak estimate via 4x oversampling."""
     try:
@@ -927,6 +940,7 @@ def analyze_source(audio: np.ndarray, sr: int, max_seconds: float = 90.0) -> dic
     report["_freqs"] = bl.pop("freqs", None)
     report["_spectrum_db"] = bl.pop("spectrum_db", None)
     report["band_limit"] = bl
+    report["hf_balance_db"] = _hf_balance_db(report["_freqs"], report["_spectrum_db"])
 
     peak = float(np.max(np.abs(a))) if a.size else 0.0
     report["peak_dbfs"] = _db(peak)
@@ -979,7 +993,10 @@ def _build_findings(r: dict) -> list:
     cut, nyq = bl.get("cutoff_hz"), r["sample_rate"] / 2.0
     if cut:
         khz = cut / 1000.0
-        if bl.get("brickwall") and cut < 17000:
+        if bl.get("brickwall") and cut >= AIR_MAX_CUTOFF_HZ:
+            out.append(("ok", f"Spectrum runs up to {khz:.1f} kHz before it drops. "
+                              f"Nothing audible is missing, air restoration will stay out of the way."))
+        elif bl.get("brickwall") and cut < 17000:
             out.append(("issue", f"Content stops dead at {khz:.1f} kHz ({bl['drop_db']:.0f} dB drop). "
                                  f"Typical of a model trained on compressed audio. Smoothing cannot "
                                  f"restore what is not there: only band extension will."))
@@ -989,6 +1006,11 @@ def _build_findings(r: dict) -> list:
         else:
             out.append(("ok", f"Spectrum runs up to {khz:.1f} kHz, no artificial wall "
                               f"(Nyquist is {nyq/1000:.1f} kHz)."))
+
+    balance = r.get("hf_balance_db")
+    if dark_profile(r):
+        out.append(("check", f"Dark profile: 6-12 kHz sits {abs(balance):.1f} dB under the midrange. "
+                             f"Smoothing the highs further will dull the track."))
 
     corr = r.get("correlation")
     if corr is not None:
@@ -1056,8 +1078,12 @@ def _build_suggestions(r: dict) -> list:
     """Settings worth trying, derived from the measurements."""
     s = []
     bl = r.get("band_limit", {})
-    if bl.get("brickwall"):
+    walled = air_dosage(bl, r["sample_rate"], 1.0) > 0
+    if dark_profile(r):
+        s.append(f"HF refinement: start at {HF_DARK_INTENSITY:.2f} or below, the source is already dark.")
+    elif walled:
         s.append("HF refinement: keep it at 0.3 or below. There is nothing above the wall to smooth.")
+    if walled:
         s.append(f"Air restoration: rebuilds harmonics above {bl['cutoff_hz']/1000:.1f} kHz, "
                  f"dosed on the {bl['drop_db']:.0f} dB drop. 0.4 to 0.6 is a natural amount.")
     inst = r.get("hf_phase_instability", 0.0)
@@ -1156,11 +1182,18 @@ def format_analysis_text(report: dict) -> str:
 #  ANALYSIS-GUIDED STAGES  (steered by analyze_source)
 # ────────────────────────────────────────────────────────────
 
-AIR_MIN_DROP_DB = 12.0     # below this drop there is no wall worth rebuilding
-AIR_FULL_DROP_DB = 40.0    # at or above this drop the dosage is at its maximum
+AIR_TRIGGER_DROP_DB = 20.0 # the wall must drop by more than this to be rebuilt
+AIR_MAX_CUTOFF_HZ = 18500.0  # a spectrum that reaches this far needs no rebuilt air
+AIR_MIN_DROP_DB = 12.0     # dosage scale: 0 at this drop...
+AIR_FULL_DROP_DB = 40.0    # ...and 1 at or above this one
 BASS_MONO_HZ = 120.0
 SIDE_HF_SPLIT_HZ = 8000.0
-DRIFT_MAX_PITCH_DEV = 0.00045   # 0.045 %: stays under 0.05 % at full intensity
+DRIFT_MAX_PITCH_DEV = 0.0018    # 0.18 % at full intensity, cassette-deck territory
+DRIFT_CHANNEL_LAG_S = 0.0028    # right channel follows the same drift 2.8 ms later:
+                                # the channels part by at most 5 microseconds
+DC_BLOCK_HZ = 10.0
+HF_DARK_BALANCE_DB = -10.0      # 6-12 kHz this far under 500 Hz-2 kHz reads as a dark source
+HF_DARK_INTENSITY = 0.30        # HF refinement starting point for a dark source
 
 
 def _zero_phase_split(x: np.ndarray, sr: int, fc: float, order: int = 4) -> tuple[np.ndarray, np.ndarray]:
@@ -1191,9 +1224,11 @@ def air_dosage(band_limit: dict | None, sample_rate: int, intensity: float) -> f
     if not band_limit or intensity <= 0 or not band_limit.get("brickwall"):
         return 0.0
     cutoff = band_limit.get("cutoff_hz")
-    if not cutoff or cutoff >= (sample_rate / 2.0) * 0.9:
-        return 0.0
+    if not cutoff or cutoff >= min(AIR_MAX_CUTOFF_HZ, (sample_rate / 2.0) * 0.9):
+        return 0.0      # the spectrum already reaches the top: new content would be ultrasonic
     drop = float(band_limit.get("drop_db", 0.0))
+    if drop <= AIR_TRIGGER_DROP_DB:
+        return 0.0
     severity = np.clip((drop - AIR_MIN_DROP_DB) / (AIR_FULL_DROP_DB - AIR_MIN_DROP_DB), 0.0, 1.0)
     return float(np.clip(intensity, 0.0, 1.0) * severity)
 
@@ -1205,8 +1240,8 @@ def air_restoration(audio: np.ndarray, sample_rate: int, intensity: float = 0.5,
     The top octave below the wall (8-16 kHz when the wall sits at 16 kHz) feeds a
     soft polynomial waveshaper: x^2 gives even harmonics, x^3 odd ones. Only what
     lands above the wall is kept (high-pass at the cutoff) and added to the dry
-    signal. Does nothing when the analysis found no wall, so a file that already
-    has its air passes through untouched.
+    signal. Runs only for a wall below 18.5 kHz with a drop over 20 dB: a file
+    that already has its air passes through untouched.
     """
     amount = air_dosage(band_limit, sample_rate, intensity)
     if amount <= 0.01 or audio.shape[0] < 4096:
@@ -1366,13 +1401,36 @@ def adaptive_stereo(audio: np.ndarray, sample_rate: int, width: float = 1.3,
     return _peak_guard(result, audio.dtype)
 
 
+def dark_profile(report: dict | None) -> bool:
+    """True when the highs (6-12 kHz) sit well under the midrange (500 Hz-2 kHz)."""
+    balance = (report or {}).get("hf_balance_db")
+    return balance is not None and balance < HF_DARK_BALANCE_DB
+
+
+def plan_hf(report: dict | None, intensity: float) -> float:
+    """HF refinement starting point: no more than 0.30 on a source that is already dark."""
+    return min(intensity, HF_DARK_INTENSITY) if dark_profile(report) else intensity
+
+
+def remove_dc(audio: np.ndarray, sample_rate: int) -> np.ndarray:
+    """Zero-phase 10 Hz high-pass. Clears the offset left by asymmetric saturation.
+
+    About -0.7 dB at 20 Hz, nothing measurable from 40 Hz up.
+    """
+    if audio.shape[0] < 64:
+        return audio
+    sos = signal.butter(2, DC_BLOCK_HZ / (sample_rate / 2.0), btype="high", output="sos")
+    return signal.sosfiltfilt(sos, audio, axis=0).astype(audio.dtype, copy=False)
+
+
 def analog_drift(audio: np.ndarray, sample_rate: int, intensity: float = 0.0) -> np.ndarray:
-    """Optional tape/clock instability: micro pitch drift plus a soft saturation.
+    """Optional tape/clock instability: pitch drift plus a soft saturation.
 
     The pitch deviation is the slope of a slowly moving delay, the sum of two
     wow components and one flutter component. Their slopes add up to at most
-    0.045 % at full intensity. Both channels share the same drift, like one
-    transport, so the stereo image does not move. Fixed seed: same input and
+    0.18 % at full intensity (0.054 % at 0.3). The right channel follows the
+    same drift 2.8 ms later, like two tracks passing a slightly skewed head:
+    the channels part by 5 microseconds at most. Fixed seed: same input and
     settings always give the same output. Off when intensity is 0 (the default).
     """
     if intensity <= 0 or audio.shape[0] < 64:
@@ -1390,11 +1448,9 @@ def analog_drift(audio: np.ndarray, sample_rate: int, intensity: float = 0.0) ->
     dev = DRIFT_MAX_PITCH_DEV * intensity
     sr2 = sample_rate * 2
     t = np.arange(n * 2, dtype=np.float64) / sr2
-    delay = np.zeros_like(t)                       # seconds
-    for freq, share in ((0.55, 0.60), (1.30, 0.25), (6.30, 0.15)):   # wow, wow, flutter
-        amp = share * dev / (2.0 * np.pi * freq)   # slope of amp*sin(2*pi*f*t) peaks at share*dev
-        delay += amp * np.sin(2.0 * np.pi * freq * t + rng.uniform(0.0, 2.0 * np.pi))
-    positions = (np.arange(n * 2, dtype=np.float64) - delay * sr2)[None, :]
+    components = [(freq, share * dev / (2.0 * np.pi * freq), rng.uniform(0.0, 2.0 * np.pi))
+                  for freq, share in ((0.55, 0.60), (1.30, 0.25), (6.30, 0.15))]   # wow, wow, flutter
+    # amp * sin(2*pi*f*t) has a slope that peaks at share * dev: the shares sum to dev.
 
     # Small asymmetric tanh: unity gain for quiet signals, a touch of 2nd and 3rd harmonic.
     drive = 1.0 + 0.6 * intensity
@@ -1402,6 +1458,11 @@ def analog_drift(audio: np.ndarray, sample_rate: int, intensity: float = 0.0) ->
     blend = 0.3 * intensity
     out = np.empty_like(chans)
     for ch in range(chans.shape[1]):
+        lag = DRIFT_CHANNEL_LAG_S * (ch % 2)
+        delay = np.zeros_like(t)                   # seconds
+        for freq, amp, phase in components:
+            delay += amp * np.sin(2.0 * np.pi * freq * (t - lag) + phase)
+        positions = (np.arange(n * 2, dtype=np.float64) - delay * sr2)[None, :]
         up = signal.resample_poly(chans[:, ch], 2, 1)        # interpolate at 2x to keep the top end flat
         moved = map_coordinates(up, positions, order=3, mode="nearest")
         y = signal.resample_poly(moved, 1, 2)[:n]
@@ -1561,12 +1622,14 @@ def wash_track(
     return_before_after: bool = False,
     clean_master: bool = False,
     analysis: dict | None = None,
+    hf_auto: bool = False,
 ) -> str | tuple[str, np.ndarray, np.ndarray, int, float, float]:
     """Run the chain and write output_path (.wav or .flac, 16-bit).
 
     The source is analysed first (or pass a report from analyze_source as
-    `analysis`); the report steers the stereo and air stages. With
-    clean_master the written file keeps its audio chunks only.
+    `analysis`); the report steers the stereo and air stages. With hf_auto,
+    hf_intensity is a starting point that drops to 0.30 on a dark source.
+    With clean_master the written file keeps its audio chunks only.
     """
 
     if not os.path.exists(input_path):
@@ -1598,13 +1661,18 @@ def wash_track(
                   f"{stereo_plan['width']:.2f} ({stereo_plan['reason']})")
         if stereo_plan["side_smoothing"] > 0:
             print(f"  Stereo   : HF side steadying at {stereo_plan['side_smoothing']:.0%}")
+    if hf_auto and plan_hf(analysis, hf_intensity) < hf_intensity:
+        if verbose and stage_on("hf"):
+            print(f"  HF       : dark source ({analysis['hf_balance_db']:.1f} dB highs vs mids), "
+                  f"refinement {hf_intensity:.2f} lowered to {HF_DARK_INTENSITY:.2f}")
+        hf_intensity = plan_hf(analysis, hf_intensity)
     if verbose and stage_on("air"):
         dose = air_dosage(band_limit, sr, air_intensity)
         if dose > 0.01:
             print(f"  Air      : wall at {band_limit['cutoff_hz']/1000:.1f} kHz, "
                   f"{band_limit['drop_db']:.0f} dB drop, dosage {dose:.0%}")
         else:
-            print("  Air      : no band limit to rebuild, stage will pass through")
+            print("  Air      : no wall under 18.5 kHz to rebuild, stage will pass through")
 
     # Trim to max_seconds for preview mode
     if max_seconds is not None:
@@ -1645,13 +1713,17 @@ def wash_track(
         ("lufs",      "LUFS normalization",   lambda a: lufs_normalize(a, sr, target_lufs=target_lufs)),
     ]
 
+    processed = False
     for i, (key, name, fn) in enumerate(steps):
         skipped = not stage_on(key) or (key == "drift" and drift_intensity <= 0)
         if verbose:
             tag = " [OFF]" if skipped else ""
             print(f"  [{i+1:2d}/{len(steps)}] {name}{tag} ...")
+        if key == "lufs" and processed:
+            audio = remove_dc(audio, sr)    # saturation stages leave a small offset behind
         if not skipped:
             audio = fn(audio)
+            processed = True
         if progress_callback:
             progress_callback((i + 1) / len(steps), name)
 
@@ -1897,8 +1969,16 @@ def launch_streamlit():
 
         c1, c2 = st.columns([0.07, 0.93])
         en_hf = c1.checkbox("On", value=True, label_visibility="collapsed", key="en_hf", help="Enable/disable this stage")
-        hf_i = c2.slider("HF Refinement", 0.0, 1.0, preset_vals["hf"], 0.05,
-                          help="Smooths and refines high-frequency clarity above 12kHz.", disabled=not en_hf)
+        # A dark source gets a lower starting point once it has been analysed.
+        _rep = st.session_state.get("analysis")
+        _hf_dark = bool(uploaded_files) and bool(_rep) and _rep.get("_name") == uploaded_files[0].name \
+            and plan_hf(_rep, preset_vals["hf"]) < preset_vals["hf"]
+        hf_i = c2.slider("HF Refinement", 0.0, 1.0, plan_hf(_rep, preset_vals["hf"]) if _hf_dark else preset_vals["hf"], 0.05,
+                          help="Smooths and refines high-frequency clarity above 12kHz. After a source analysis, "
+                               "a dark source lowers the starting value to 0.30.", disabled=not en_hf)
+        if _hf_dark:
+            c2.caption(f"Starting value lowered from {preset_vals['hf']:.2f} to {HF_DARK_INTENSITY:.2f}: "
+                       f"the analysis found a dark source.")
 
         c1, c2 = st.columns([0.07, 0.93])
         en_air = c1.checkbox("On", value=True, label_visibility="collapsed", key="en_air", help="Enable/disable this stage")
@@ -1961,9 +2041,9 @@ def launch_streamlit():
             en_drift = c1.checkbox("On", value=preset_vals["drift"] > 0, label_visibility="collapsed",
                                    key="en_drift", help="Enable/disable this stage")
             drift_i = c2.slider("Analog Drift", 0.05, 1.0, preset_vals["drift"] if preset_vals["drift"] > 0 else 0.3, 0.05,
-                                help="Tape/clock instability: pitch drifts by less than 0.05 %, plus a soft "
-                                     "saturation. Loosens a rigid render and helps the mix hold together. "
-                                     "Off by default.", disabled=not en_drift)
+                                help="Tape/clock instability: pitch drift up to 0.18 % at 1.00 (0.05 % at 0.30), "
+                                     "plus a soft saturation. Loosens a rigid render and helps the mix hold "
+                                     "together. Off by default.", disabled=not en_drift)
             st.markdown('<p class="section-label">Export</p>', unsafe_allow_html=True)
             out_format = st.selectbox("Output format", ["WAV", "FLAC"], index=0, key="out_format",
                                       help="Both are written at 16-bit, at the source sample rate.").lower()
@@ -2205,7 +2285,7 @@ def launch_streamlit():
             ("Pre-Mastering", [
                 ("8. Multiband Compressor", "3-band dynamics control (low/mid/high)."),
                 ("9. Tape Saturation", "Analog tape warmth and character."),
-                ("10. Analog Drift", "Optional micro pitch drift + soft saturation (off by default)."),
+                ("10. Analog Drift", "Optional pitch drift + soft saturation (off by default)."),
                 ("11. Glue Compressor", "Bus compression for mix cohesion."),
                 ("12. Mid/Side EQ", "Bass tightening + air boost + presence."),
                 ("13. Soft Clipper", "Transparent loudness maximization."),
@@ -2241,7 +2321,8 @@ elif __name__ == "__main__":
     parser.add_argument("output", nargs="?", help="Output file (.wav or .flac)")
     parser.add_argument("--phase", type=float, default=None, help="Phase decorrelation (0-1)")
     parser.add_argument("--stereo", type=float, default=None, help="Stereo widening (1.0-2.0)")
-    parser.add_argument("--hf", type=float, default=None, help="HF smoothing (0-1)")
+    parser.add_argument("--hf", type=float, default=None,
+                        help="HF smoothing (0-1). When omitted, a dark source lowers the preset value to 0.30")
     parser.add_argument("--air", type=float, default=None,
                         help="Air restoration above the detected band limit (0-1)")
     parser.add_argument("--harmonic", type=float, default=None, help="Harmonic enrichment (0-1)")
@@ -2250,7 +2331,7 @@ elif __name__ == "__main__":
     parser.add_argument("--multiband", type=float, default=None, help="Multiband compressor (0-1)")
     parser.add_argument("--tape", type=float, default=None, help="Tape saturation (0-1)")
     parser.add_argument("--drift", type=float, default=None,
-                        help="Analog drift: micro pitch instability + soft saturation (0-1, off by default)")
+                        help="Analog drift: pitch instability up to 0.18%% + soft saturation (0-1, off by default)")
     parser.add_argument("--glue", type=float, default=None, help="Glue compressor (0-1)")
     parser.add_argument("--mseq", type=float, default=None, help="Mid/Side EQ (0-1)")
     parser.add_argument("--clip", type=float, default=None, help="Soft clipper (0-1)")
@@ -2322,6 +2403,7 @@ elif __name__ == "__main__":
             target_lufs=vals["lufs"],
             enabled_stages=cli_enabled,
             clean_master=args.clean_master,
+            hf_auto=args.hf is None,
             analysis=_rep if _rep is not None and _rep["channels"] >= 2 else None,
         )
     else:

@@ -33,13 +33,13 @@ AI music platforms like Suno and Udio produce impressive results, but the raw ou
 |---|---|---|
 | **Multiband Compressor** | 3-band dynamics (low/mid/high) | Tightens the mix and balances frequency ranges |
 | **Tape Saturation** | Analog tape warmth and character | Adds the musical nonlinearity of vintage equipment |
-| **Analog Drift** | Optional micro pitch drift (< 0.05 %) and soft saturation, off by default | Loosens a rigid render and helps the mix hold together |
+| **Analog Drift** | Optional pitch drift (up to 0.18 %) and soft saturation, off by default | Loosens a rigid render and helps the mix hold together |
 | **Glue Compressor** | Stereo bus compression | Makes all elements feel cohesive, like a professional mix |
 | **Mid/Side EQ** | Spatial frequency shaping | Tightens bass, adds air and presence for clarity |
 | **Soft Clipper** | Transparent loudness maximization | Extra headroom without audible distortion |
 | **LUFS Normalization** | Loudness + true peak limiting | Meets streaming platform standards (-14 LUFS) |
 
-All stages have adjustable intensity (0.0 to 1.0). Defaults are tuned for transparent, musical processing. Air Restoration does nothing when the analysis finds no band limit, so a file that already has its air passes through untouched.
+All stages have adjustable intensity (0.0 to 1.0). Defaults are tuned for transparent, musical processing. Air Restoration only runs when the analysis finds a wall below 18.5 kHz with a drop over 20 dB, so a file that already has its air passes through untouched. A 10 Hz DC blocker runs just before loudness normalization.
 
 ---
 
@@ -150,7 +150,7 @@ CLI: `--preset suno`, `--preset udio`, `--preset generic`, or `--preset light`. 
 |---|---|---|---|---|
 | Stereo Depth | `--phase` | 0.6 | 0.0 – 1.0 | Richer stereo depth |
 | Stereo Width | `--stereo` | 1.3 | 1.0 – 2.0 | Wider stereo image, up to the cap set by the analysis |
-| HF Refinement | `--hf` | 0.5 | 0.0 – 1.0 | Smoother high frequencies |
+| HF Refinement | `--hf` | 0.5 | 0.0 – 1.0 | Smoother high frequencies. On a dark source the starting value drops to 0.30 |
 | Air Restoration | `--air` | 0.5 | 0.0 – 1.0 | More rebuilt air above the band limit |
 | Harmonic Enrichment | `--harmonic` | 0.25 | 0.0 – 1.0 | More analog warmth |
 | Timing Humanizer | `--jitter` | 0.3 | 0.0 – 1.0 | More natural timing feel |
