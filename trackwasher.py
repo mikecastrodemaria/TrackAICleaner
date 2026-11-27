@@ -2558,7 +2558,7 @@ def launch_streamlit():
                         st.audio(f.read(), format=m.get("mime", "audio/wav"))
                 st.caption(f"{m['sr']} Hz  |  {m['duration']:.2f}s")
                 report = m.get("report")
-                if report:
+                if isinstance(report, dict):   # a session started on an older version may hold something else
                     with st.expander("Processing report"):
                         if report["figure"]:
                             st.image(report["figure"])
