@@ -1,6 +1,6 @@
 # Presets Guide
 
-TrackWasher includes built-in presets optimized for music from specific AI platforms. Each preset adjusts all 12 processing stages based on the typical characteristics of that platform's output.
+TrackWasher includes built-in presets optimized for music from specific AI platforms. Each preset adjusts all 14 processing stages based on the typical characteristics of that platform's output.
 
 ## Choosing a Preset
 
@@ -39,11 +39,13 @@ python trackwasher.py input.wav output.wav --preset light
 | Stereo Depth | 0.7 | 0.6 | 0.6 | 0.3 |
 | Stereo Width | 1.4 | 1.3 | 1.3 | 1.1 |
 | HF Refinement | 0.7 | 0.8 | 0.5 | 0.3 |
+| Air Restoration | 0.6 | 0.5 | 0.5 | 0.3 |
 | Harmonic Enrichment | 0.3 | 0.2 | 0.25 | 0.1 |
 | Timing Humanizer | 0.4 | 0.3 | 0.3 | 0.2 |
 | Ambience Shaping | 0.3 | 0.25 | 0.2 | 0.1 |
 | Multiband Compressor | 0.5 | 0.4 | 0.3 | 0.15 |
 | Tape Saturation | 0.4 | 0.35 | 0.25 | 0.1 |
+| Analog Drift | off | off | off | off |
 | Glue Compressor | 0.4 | 0.35 | 0.3 | 0.15 |
 | Mid/Side EQ | 0.4 | 0.3 | 0.25 | 0.1 |
 | Soft Clipper | 0.3 | 0.25 | 0.2 | 0.1 |
@@ -62,3 +64,5 @@ python trackwasher.py input.wav output.wav --preset generic --tape 0
 ```
 
 CLI overrides always take priority over preset values.
+
+Stereo Width is a maximum: the source analysis lowers it when the highs are already decorrelated. Air Restoration only acts when the analysis finds a band limit. Custom presets saved with an earlier version still load; Air Restoration and Analog Drift take their default values.

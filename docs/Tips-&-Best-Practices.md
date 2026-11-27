@@ -2,7 +2,7 @@
 
 ## General Guidelines
 
-1. **Start with a preset, then adjust.** Don't try to dial in all 12 parameters from scratch. Pick the closest preset and tweak from there.
+1. **Start with a preset, then adjust.** Don't try to dial in all 14 parameters from scratch. Pick the closest preset and tweak from there.
 
 2. **Less is more.** The default values are designed to be transparent. If you can hear the processing as "processing" rather than "improvement," you've probably gone too far.
 
@@ -12,10 +12,11 @@
 
 For the best sonic improvement, prioritize:
 
-1. **HF Refinement** — biggest impact on overall polish and clarity
-2. **Stereo Width** — immediately makes the mix feel more spacious
-3. **Timing Humanizer** — adds natural groove and feel
-4. **Harmonic Enrichment** — brings analog warmth
+1. **Air Restoration** — gives back the top octave when the source stops at 15-16 kHz
+2. **HF Refinement** — polish and clarity; keep it at 0.3 or below when the source has a band limit, there is nothing above the wall to smooth
+3. **Adaptive Stereo** — mono low end, steadier highs, and width where the source allows it
+4. **Timing Humanizer** — adds natural groove and feel
+5. **Harmonic Enrichment** — brings analog warmth
 
 ## Pre-Mastering Priority
 
@@ -38,6 +39,18 @@ python trackwasher.py input.wav output.wav --preset suno --lufs -14
 
 ```bash
 python trackwasher.py input.wav output.wav --preset generic --tape 0.5 --harmonic 0.4 --glue 0.4
+```
+
+### "The mix feels stiff and too digital"
+
+```bash
+python trackwasher.py input.wav output.wav --preset generic --drift 0.4
+```
+
+### "I need a delivery file for a distributor"
+
+```bash
+python trackwasher.py input.wav master.flac --preset suno --clean-master
 ```
 
 ### "I want maximum loudness for club/radio"
@@ -65,7 +78,11 @@ Always check your output in mono if it will be played on:
 - Some Bluetooth speakers
 - PA systems in mono configuration
 
-If stereo width is above 1.5, test mono playback. The Mid/Side EQ stage helps maintain mono compatibility by tightening bass in the center.
+The Adaptive Stereo stage removes the side below 120 Hz and caps the width when the source highs are already decorrelated, and the Mid/Side EQ stage tightens bass in the center. Still test mono playback if stereo width is above 1.5.
+
+## Read the Analysis First
+
+Run `python trackwasher.py input.wav --analyze` (or open **Source analysis** in the web UI) before choosing settings. It reports the band limit, the correlation per band, the stability of the high-frequency image, and suggested settings.
 
 ## Sample Rate
 
@@ -73,4 +90,8 @@ TrackWasher works at the input file's native sample rate. No resampling is perfo
 
 ## Output Format
 
-Output is always 16-bit PCM WAV — the universal standard for digital distribution. If you need 24-bit or 32-bit float output, you can modify the `subtype` parameter in the `sf.write()` call in the source code.
+Output is 16-bit PCM, as WAV or as FLAC when the output file ends in `.flac`. If you need 24-bit or 32-bit float output, you can modify the `subtype` parameter in the `sf.write()` call in the source code.
+
+**Clean Master** (`--clean-master`, or the checkbox under Advanced settings) rewrites the exported file with its audio chunks only: `fmt`/`data` for WAV, STREAMINFO/SEEKTABLE for FLAC. The audio is copied byte for byte.
+
+The washed file is a new render and does not carry the tags of the source file. If your distributor asks whether a release contains AI-generated content, declare it there: a clean container does not answer that question for you.

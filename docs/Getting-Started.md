@@ -3,7 +3,7 @@
 ## Requirements
 
 - **Python 3.9+**
-- **ffmpeg** (only needed for MP3 input) — install via `brew install ffmpeg` (macOS), `apt install ffmpeg` (Linux), or `choco install ffmpeg` (Windows)
+- **ffmpeg** (optional) — MP3 input is decoded by libsndfile 1.1+, which comes with the `soundfile` package. ffmpeg is only a fallback for older libsndfile builds: install via `brew install ffmpeg` (macOS), `apt install ffmpeg` (Linux), or `choco install ffmpeg` (Windows)
 
 ## Installation
 
@@ -25,10 +25,10 @@ The install scripts create a `.venv` virtual environment and install all Python 
 After install, run the start script. It opens `http://localhost:8501` in your browser.
 
 1. Upload a WAV, FLAC, MP3, or OGG file
-2. Select a platform preset or adjust sliders manually
+2. Select a platform preset or adjust sliders manually. **Advanced settings** holds Analog Drift, the output format (WAV or FLAC) and Clean Master
 3. Click **Wash Track**
 4. Listen to the result, view the spectrogram comparison
-5. Download the enhanced WAV file
+5. Download the enhanced file
 
 ## Running via CLI
 
@@ -43,4 +43,4 @@ python trackwasher.py input.wav output.wav --preset suno
 python trackwasher.py input.wav output.wav --phase 0.8 --multiband 0.5 --lufs -14
 ```
 
-Output is always lossless WAV (16-bit PCM), regardless of input format.
+Output is lossless 16-bit PCM, regardless of input format: WAV, or FLAC if the output file ends in `.flac`. Add `--clean-master` for an audio-only container.

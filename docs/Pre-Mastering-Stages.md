@@ -1,10 +1,10 @@
-# Pre-Mastering Stages (7-12)
+# Pre-Mastering Stages (8-14)
 
 These stages prepare the audio for release with professional mastering techniques — dynamics control, tonal shaping, loudness optimization, and broadcast-standard normalization.
 
 ---
 
-## 7. Multiband Compressor
+## 8. Multiband Compressor
 
 **Parameter:** `--multiband` (0.0 - 1.0, default: 0.3)
 
@@ -21,7 +21,7 @@ These stages prepare the audio for release with professional mastering technique
 
 ---
 
-## 8. Tape Saturation
+## 9. Tape Saturation
 
 **Parameter:** `--tape` (0.0 - 1.0, default: 0.25)
 
@@ -37,7 +37,25 @@ These stages prepare the audio for release with professional mastering technique
 
 ---
 
-## 9. Glue Compressor
+## 10. Analog Drift
+
+**Parameter:** `--drift` (0.0 - 1.0, default: 0.0, off)
+
+**What it does:** Optional. Simulates the slight instability of a tape transport or an analog clock: the pitch drifts by a tiny amount and the signal goes through a soft saturation. It loosens the rigidity of a fully digital render and helps the mix hold together. In the web UI it sits under **Advanced settings**.
+
+**Technical details:**
+- Pitch drift from a slowly moving delay: two wow components (0.55 Hz and 1.3 Hz) and one flutter component (6.3 Hz)
+- Maximum pitch deviation: 0.045 % at full intensity, proportionally less below
+- Both channels share the same drift, so the stereo image does not move
+- Resampled at 2x oversampling with cubic interpolation; about 0.4 dB loss at 19 kHz at full intensity
+- Soft asymmetric tanh saturation, unity gain on quiet signals, blended at intensity x 0.3
+- Fixed seed: the same input and settings always give the same output
+
+**Recommended range:** 0.2 - 0.5. Should be felt rather than heard. Leave it off for material that must stay pitch-exact against other stems.
+
+---
+
+## 11. Glue Compressor
 
 **Parameter:** `--glue` (0.0 - 1.0, default: 0.3)
 
@@ -53,7 +71,7 @@ These stages prepare the audio for release with professional mastering technique
 
 ---
 
-## 10. Mid/Side EQ
+## 12. Mid/Side EQ
 
 **Parameter:** `--mseq` (0.0 - 1.0, default: 0.25)
 
@@ -65,7 +83,7 @@ These stages prepare the audio for release with professional mastering technique
 
 ---
 
-## 11. Soft Clipper
+## 13. Soft Clipper
 
 **Parameter:** `--clip` (0.0 - 1.0, default: 0.2)
 
@@ -81,7 +99,7 @@ These stages prepare the audio for release with professional mastering technique
 
 ---
 
-## 12. LUFS Normalization
+## 14. LUFS Normalization
 
 **Parameter:** `--lufs` (-24 to -8, default: -14.0)
 

@@ -1,6 +1,8 @@
-# Audio Enhancement Stages (1-6)
+# Audio Enhancement Stages (1-7)
 
 These stages enhance the sonic quality of AI-generated music, adding depth, warmth, and natural character to make it sound more professional and polished.
+
+Before the chain runs, TrackWasher analyses the source: where the spectrum stops, how correlated the two channels are in each band, and how much the high-frequency stereo image moves over time. Stages 2 and 4 use those measurements. Run `python trackwasher.py input.wav --analyze` to read the report.
 
 ---
 
@@ -20,19 +22,21 @@ These stages enhance the sonic quality of AI-generated music, adding depth, warm
 
 ---
 
-## 2. Stereo Width
+## 2. Adaptive Stereo
 
 **Parameter:** `--stereo` (1.0 - 2.0, default: 1.3)
 
-**What it does:** Widens the perceived stereo image using Mid/Side processing, making the mix sound more spacious and immersive — like listening in a larger room.
+**What it does:** Shapes the stereo image with Mid/Side processing, guided by the source analysis. The low end is made mono, the high-frequency side is steadied, and the image is widened only as far as the source can take. The value you set is a maximum, not a fixed amount.
 
 **Technical details:**
-- Decodes to Mid (center) and Side (stereo difference)
-- Amplifies the Side signal by the width factor
-- Re-encodes to L/R
+- Decodes to Mid (center) and Side (stereo difference); the Mid is left untouched
+- Side removed below 120 Hz with a zero-phase crossover: the low end is mono
+- Side steadied above 8 kHz: the side-to-mid level ratio is tracked over about 100 ms and the side is pulled back (up to 9 dB, never boosted) when it surges above its usual ratio. The strength follows the measured high-frequency instability and is zero on a stable source
+- Width cap from the analysis: 1.0 when high-frequency correlation is at 0 or the image is very unstable, 1.1 when the highs are already wide or the overall correlation is under 0.3, no cap on a tight source
+- The CLI prints the width applied and the reason for the cap
 - Auto-normalizes if clipping occurs
 
-**Recommended range:** 1.1 - 1.6. Values above 1.6 may affect mono compatibility (phone speakers, some Bluetooth devices). Always test mono playback if distributing widely.
+**Recommended range:** 1.1 - 1.6. On a source with decorrelated highs the stage will lower the value by itself. Always test mono playback if distributing widely.
 
 ---
 
@@ -52,7 +56,26 @@ These stages enhance the sonic quality of AI-generated music, adding depth, warm
 
 ---
 
-## 4. Harmonic Enrichment
+## 4. Air Restoration
+
+**Parameter:** `--air` (0.0 - 1.0, default: 0.5)
+
+**What it does:** Rebuilds the air above the band limit found by the analysis. Many generated tracks stop dead around 15-16 kHz; smoothing cannot restore what is not there, so this stage generates new harmonics from the content just below the wall.
+
+**Technical details:**
+- Source band: the octave under the cutoff (8-16 kHz for a wall at 16 kHz, lower when the wall is lower)
+- Soft polynomial waveshaper at 2x oversampling: x² for even harmonics, x³ for odd ones, normalized by the signal envelope so quiet passages get their share
+- High-pass at the detected cutoff: only what lands above the wall is added, nothing changes below it
+- Dosage = intensity x severity, where severity goes from 0 at a 12 dB drop to 1 at a 40 dB drop
+- Level: 20 dB (hint of air) to 8 dB (full rebuild) below the 3 kHz of real content under the wall
+- The side of the generated air is halved, so the rebuilt top stays mono-compatible
+- No wall detected: the stage passes the audio through untouched. A second pass over an already restored file therefore does nothing
+
+**Recommended range:** 0.4 - 0.6 for a natural amount. Higher values give a brighter, more open top end.
+
+---
+
+## 5. Harmonic Enrichment
 
 **Parameter:** `--harmonic` (0.0 - 1.0, default: 0.25)
 
@@ -68,7 +91,7 @@ These stages enhance the sonic quality of AI-generated music, adding depth, warm
 
 ---
 
-## 5. Timing Humanizer
+## 6. Timing Humanizer
 
 **Parameter:** `--jitter` (0.0 - 1.0, default: 0.3)
 
@@ -84,7 +107,7 @@ These stages enhance the sonic quality of AI-generated music, adding depth, warm
 
 ---
 
-## 6. Ambience Shaping
+## 7. Ambience Shaping
 
 **Parameter:** `--noise` (0.0 - 1.0, default: 0.2)
 

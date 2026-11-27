@@ -1,6 +1,6 @@
 # ============================================================
 #  trackwasher.py  —  Pre-mastering & audio enhancement for AI-generated music
-#  Version 3.5
+#  Version 3.6
 #
 #  INSTALL:
 #    pip install numpy scipy soundfile streamlit pyloudnorm matplotlib pydub
@@ -9,25 +9,32 @@
 #    python trackwasher.py input.wav output.wav
 #    python trackwasher.py input.wav output.wav --preset suno
 #    python trackwasher.py input.wav output.wav --phase 0.8 --stereo 1.4 --hf 0.6
+#    python trackwasher.py input.wav output.flac --air 0.6 --drift 0.4 --clean-master
 #
 #  STREAMLIT UI:
 #    streamlit run trackwasher.py
 #
-#  PROCESSING CHAIN (12 stages):
+#  PROCESSING CHAIN (14 stages, the source analysis steers stages 2 and 4):
 #    ── Audio Enhancement ──
 #    1.  Phase decorrelation    : enriches stereo depth by adding natural L/R variation
-#    2.  Stereo widening        : enhances mid/side separation for a spacious mix
+#    2.  Adaptive stereo        : mono below 120 Hz, steadier HF side, width capped by analysis
 #    3.  HF smoothing           : refines high-frequency clarity above 12kHz
-#    4.  Harmonic enrichment    : adds subtle even harmonics for analog warmth
-#    5.  Micro-timing humanizer : introduces natural micro-timing feel
-#    6.  Ambience shaping       : adds organic room character to the noise floor
+#    4.  Air restoration        : rebuilds harmonics above the detected band limit
+#    5.  Harmonic enrichment    : adds subtle even harmonics for analog warmth
+#    6.  Micro-timing humanizer : introduces natural micro-timing feel
+#    7.  Ambience shaping       : adds organic room character to the noise floor
 #    ── Pre-Mastering ──
-#    7.  Multiband compressor   : tightens dynamics per frequency band
-#    8.  Tape saturation        : emulates analog tape warmth and character
-#    9.  Glue compressor        : gentle bus compression for mix cohesion
-#    10. Mid/Side EQ            : surgical spatial frequency shaping
-#    11. Soft clipper            : transparent loudness maximizer
-#    12. LUFS normalization     : loudness normalization + true peak limiting
+#    8.  Multiband compressor   : tightens dynamics per frequency band
+#    9.  Tape saturation        : emulates analog tape warmth and character
+#    10. Analog drift           : optional, off by default (micro pitch drift + soft saturation)
+#    11. Glue compressor        : gentle bus compression for mix cohesion
+#    12. Mid/Side EQ            : surgical spatial frequency shaping
+#    13. Soft clipper            : transparent loudness maximizer
+#    14. LUFS normalization     : loudness normalization + true peak limiting
+#
+#  EXPORT:
+#    Output format follows the extension (.wav or .flac). --clean-master rewrites
+#    the container with audio chunks only.
 # ============================================================
 
 import numpy as np
@@ -46,37 +53,46 @@ import tempfile
 PRESETS = {
     "Custom": None,
     "Suno": {
-        "phase": 0.7, "stereo": 1.4, "hf": 0.7, "harmonic": 0.3,
+        "phase": 0.7, "stereo": 1.4, "hf": 0.7, "air": 0.6, "harmonic": 0.3,
         "jitter": 0.4, "noise": 0.3,
-        "multiband": 0.5, "tape": 0.4, "glue": 0.4, "mseq": 0.4, "clip": 0.3,
+        "multiband": 0.5, "tape": 0.4, "drift": 0.0, "glue": 0.4, "mseq": 0.4, "clip": 0.3,
         "lufs": -14.0,
     },
     "Udio": {
-        "phase": 0.6, "stereo": 1.3, "hf": 0.8, "harmonic": 0.2,
+        "phase": 0.6, "stereo": 1.3, "hf": 0.8, "air": 0.5, "harmonic": 0.2,
         "jitter": 0.3, "noise": 0.25,
-        "multiband": 0.4, "tape": 0.35, "glue": 0.35, "mseq": 0.3, "clip": 0.25,
+        "multiband": 0.4, "tape": 0.35, "drift": 0.0, "glue": 0.35, "mseq": 0.3, "clip": 0.25,
         "lufs": -14.0,
     },
     "Generic AI": {
-        "phase": 0.6, "stereo": 1.3, "hf": 0.5, "harmonic": 0.25,
+        "phase": 0.6, "stereo": 1.3, "hf": 0.5, "air": 0.5, "harmonic": 0.25,
         "jitter": 0.3, "noise": 0.2,
-        "multiband": 0.3, "tape": 0.25, "glue": 0.3, "mseq": 0.25, "clip": 0.2,
+        "multiband": 0.3, "tape": 0.25, "drift": 0.0, "glue": 0.3, "mseq": 0.25, "clip": 0.2,
         "lufs": -14.0,
     },
     "Light Touch": {
-        "phase": 0.3, "stereo": 1.1, "hf": 0.3, "harmonic": 0.1,
+        "phase": 0.3, "stereo": 1.1, "hf": 0.3, "air": 0.3, "harmonic": 0.1,
         "jitter": 0.2, "noise": 0.1,
-        "multiband": 0.15, "tape": 0.1, "glue": 0.15, "mseq": 0.1, "clip": 0.1,
+        "multiband": 0.15, "tape": 0.1, "drift": 0.0, "glue": 0.15, "mseq": 0.1, "clip": 0.1,
         "lufs": -14.0,
     },
 }
 
 DEFAULTS = {
-    "phase": 0.6, "stereo": 1.3, "hf": 0.5, "harmonic": 0.25,
+    "phase": 0.6, "stereo": 1.3, "hf": 0.5, "air": 0.5, "harmonic": 0.25,
     "jitter": 0.3, "noise": 0.2,
-    "multiband": 0.3, "tape": 0.25, "glue": 0.3, "mseq": 0.25, "clip": 0.2,
+    "multiband": 0.3, "tape": 0.25, "drift": 0.0, "glue": 0.3, "mseq": 0.25, "clip": 0.2,
     "lufs": -14.0,
 }
+
+# Every stage key, in processing order. "drift" is opt-in: its intensity defaults to 0.
+STAGE_KEYS = ["phase", "stereo", "hf", "air", "harmonic", "jitter", "noise",
+              "multiband", "tape", "drift", "glue", "mseq", "clip", "lufs"]
+
+
+def resolve_preset(values: dict | None) -> dict:
+    """Fill a preset with defaults, so presets saved by older versions keep working."""
+    return {**DEFAULTS, **(values or {})}
 
 BUILTIN_PRESET_NAMES = set(PRESETS.keys())
 
@@ -764,13 +780,30 @@ def detect_band_limit(mono: np.ndarray, sr: int) -> dict:
             best_drop, best_f, best_above = drop, float(fi), lvl_above
 
     if best_f is not None and best_drop >= 15.0 and best_above <= ref - 30.0 and best_f <= nyq * 0.95:
-        out.update({"cutoff_hz": best_f, "drop_db": float(best_drop), "brickwall": True})
+        out.update({"cutoff_hz": _wall_knee(f, db, best_f, span), "drop_db": float(best_drop), "brickwall": True})
         return out
 
     alive = f[(f >= 1000) & (db > ref - 60.0)]
     out["cutoff_hz"] = float(alive.max()) if alive.size else None
     out["drop_db"] = float(best_drop)
     return out
+
+
+def _wall_knee(f: np.ndarray, db: np.ndarray, centre: float, span: float) -> float:
+    """Where the content actually starts to fall, near a detected wall.
+
+    The steepest-drop search answers to within its 2 kHz window, and tends to
+    land above the real edge. This walks back to the last frequency still
+    within 10 dB of the solid content below the wall.
+    """
+    df = float(f[1] - f[0])
+    solid = db[(f >= centre - 2.0 * span) & (f < centre - span)]
+    win = (f >= centre - span) & (f <= centre + span)
+    if solid.size < 3 or np.count_nonzero(win) < 3:
+        return float(centre)
+    smooth = signal.medfilt(db[win], kernel_size=max(3, int(200.0 / df) | 1))
+    alive = f[win][smooth >= float(np.median(solid)) - 10.0]
+    return float(round(alive.max() / 100.0) * 100.0) if alive.size else float(centre)
 
 
 def _true_peak_db(audio: np.ndarray, sr: int) -> float:
@@ -1025,6 +1058,8 @@ def _build_suggestions(r: dict) -> list:
     bl = r.get("band_limit", {})
     if bl.get("brickwall"):
         s.append("HF refinement: keep it at 0.3 or below. There is nothing above the wall to smooth.")
+        s.append(f"Air restoration: rebuilds harmonics above {bl['cutoff_hz']/1000:.1f} kHz, "
+                 f"dosed on the {bl['drop_db']:.0f} dB drop. 0.4 to 0.6 is a natural amount.")
     inst = r.get("hf_phase_instability", 0.0)
     corr = r.get("correlation")
     highs = [b for b in r.get("bands", []) if b["name"] in ("6-12 kHz", "12 kHz+")]
@@ -1117,6 +1152,368 @@ def format_analysis_text(report: dict) -> str:
     lines.append("")
     return "\n".join(lines)
 
+# ────────────────────────────────────────────────────────────
+#  ANALYSIS-GUIDED STAGES  (steered by analyze_source)
+# ────────────────────────────────────────────────────────────
+
+AIR_MIN_DROP_DB = 12.0     # below this drop there is no wall worth rebuilding
+AIR_FULL_DROP_DB = 40.0    # at or above this drop the dosage is at its maximum
+BASS_MONO_HZ = 120.0
+SIDE_HF_SPLIT_HZ = 8000.0
+DRIFT_MAX_PITCH_DEV = 0.00045   # 0.045 %: stays under 0.05 % at full intensity
+
+
+def _zero_phase_split(x: np.ndarray, sr: int, fc: float, order: int = 4) -> tuple[np.ndarray, np.ndarray]:
+    """Split into (low, high) with low + high == x and no phase shift."""
+    nyq = sr / 2.0
+    if fc >= nyq * 0.98 or x.size < 64:
+        return x.copy(), np.zeros_like(x)
+    sos = signal.butter(order, fc / nyq, btype="low", output="sos")
+    low = signal.sosfiltfilt(sos, x)
+    return low, x - low
+
+
+def _smooth_envelope(x: np.ndarray, sr: int, hz: float) -> np.ndarray:
+    """RMS-style envelope: zero-phase lowpass of the squared signal."""
+    sos = signal.butter(2, min(hz / (sr / 2.0), 0.9), btype="low", output="sos")
+    return np.sqrt(np.maximum(signal.sosfiltfilt(sos, np.square(x)), 0.0))
+
+
+def _peak_guard(result: np.ndarray, dtype) -> np.ndarray:
+    peak = float(np.max(np.abs(result))) if result.size else 0.0
+    if peak > 0.99:
+        result = result / peak * 0.99
+    return result.astype(dtype, copy=False)
+
+
+def air_dosage(band_limit: dict | None, sample_rate: int, intensity: float) -> float:
+    """How much air to rebuild (0-1), indexed on how hard the spectrum drops at the wall."""
+    if not band_limit or intensity <= 0 or not band_limit.get("brickwall"):
+        return 0.0
+    cutoff = band_limit.get("cutoff_hz")
+    if not cutoff or cutoff >= (sample_rate / 2.0) * 0.9:
+        return 0.0
+    drop = float(band_limit.get("drop_db", 0.0))
+    severity = np.clip((drop - AIR_MIN_DROP_DB) / (AIR_FULL_DROP_DB - AIR_MIN_DROP_DB), 0.0, 1.0)
+    return float(np.clip(intensity, 0.0, 1.0) * severity)
+
+
+def air_restoration(audio: np.ndarray, sample_rate: int, intensity: float = 0.5,
+                    band_limit: dict | None = None) -> np.ndarray:
+    """Rebuild air above the detected band limit with a harmonic exciter.
+
+    The top octave below the wall (8-16 kHz when the wall sits at 16 kHz) feeds a
+    soft polynomial waveshaper: x^2 gives even harmonics, x^3 odd ones. Only what
+    lands above the wall is kept (high-pass at the cutoff) and added to the dry
+    signal. Does nothing when the analysis found no wall, so a file that already
+    has its air passes through untouched.
+    """
+    amount = air_dosage(band_limit, sample_rate, intensity)
+    if amount <= 0.01 or audio.shape[0] < 4096:
+        return audio
+
+    cutoff = float(band_limit["cutoff_hz"])
+    src_lo = float(np.clip(cutoff / 2.0, 4000.0, 8000.0))
+    src_hi = min(cutoff, 16000.0)
+    if src_hi - src_lo < 500.0:
+        return audio
+
+    x = np.asarray(audio, dtype=np.float64)
+    stereo = x.ndim > 1
+    chans = x if stereo else x[:, None]
+
+    # 2x oversampling: third-order products of 16 kHz reach 48 kHz and must not alias.
+    sr2 = sample_rate * 2
+    sos_src = signal.butter(4, [src_lo / sample_rate, src_hi / sample_rate], btype="bandpass", output="sos")
+    sos_keep = signal.butter(6, cutoff / sample_rate, btype="high", output="sos")
+
+    generated = np.zeros_like(chans)
+    for ch in range(chans.shape[1]):
+        up = signal.resample_poly(chans[:, ch], 2, 1)
+        band = signal.sosfiltfilt(sos_src, up)
+        env = _smooth_envelope(band, sr2, 80.0)
+        floor = float(np.max(env)) * 10.0 ** (-50.0 / 20.0) + 1e-9
+        # The |band| / 4 bound keeps the ratio finite where the smoothed envelope
+        # lags the signal (file edges, hard onsets).
+        norm = np.maximum(env + floor, np.abs(band) * 0.25)
+        # Dividing by the envelope keeps the harmonics proportional to the source
+        # level, instead of the x^2 / x^3 law that would only excite loud passages.
+        shaped = (band ** 2) / norm + 0.5 * (band ** 3) / (norm ** 2)
+        shaped = signal.sosfiltfilt(sos_keep, shaped)
+        generated[:, ch] = signal.resample_poly(shaped, 1, 2)[:chans.shape[0]]
+
+    fade = min(int(sample_rate * 0.01), chans.shape[0] // 2)
+    ramp = np.linspace(0.0, 1.0, fade)[:, None]
+    generated[:fade] *= ramp
+    generated[-fade:] *= ramp[::-1]
+
+    # Calibrate against the 3 kHz of real content sitting just under the wall.
+    ref = _rms(np.concatenate([
+        _band_filter(chans[:, ch], sample_rate, max(cutoff - 3000.0, src_lo), cutoff)
+        for ch in range(chans.shape[1])
+    ]))
+    gen = _rms(generated)
+    if ref <= 1e-9 or gen <= 1e-12:
+        return audio
+    target_db = -20.0 + 12.0 * amount       # -20 dB (hint of air) to -8 dB (full rebuild)
+    generated *= ref * 10.0 ** (target_db / 20.0) / gen
+
+    if stereo and chans.shape[1] >= 2:
+        # Halve the side of the new air: the rebuilt top stays mono-compatible.
+        g_mid = (generated[:, 0] + generated[:, 1]) * 0.5
+        g_side = (generated[:, 0] - generated[:, 1]) * 0.25
+        generated[:, 0], generated[:, 1] = g_mid + g_side, g_mid - g_side
+
+    out = chans + generated
+    return _peak_guard(out if stereo else out[:, 0], audio.dtype)
+
+
+def plan_stereo(report: dict | None, width: float) -> dict:
+    """Turn the source analysis into stereo decisions.
+
+    Returns the width actually applied, the cap and why it was set, and how
+    strongly the high-frequency side needs steadying (0-1).
+    """
+    plan = {"requested": float(width), "width": float(width), "cap": None, "reason": None, "side_smoothing": 0.0}
+    if not report or report.get("correlation") is None:
+        return plan
+
+    cap, reason = 2.0, None
+
+    def lower(value, why):
+        nonlocal cap, reason
+        if value < cap:
+            cap, reason = float(value), why
+
+    cutoff = (report.get("band_limit") or {}).get("cutoff_hz")
+    highs = [b for b in report.get("bands", [])
+             if b["name"] == "6-12 kHz" or (b["name"] == "12 kHz+" and (not cutoff or cutoff >= 14000.0))]
+    if highs:
+        hf_corr = min(b["corr"] for b in highs)
+        lower(float(np.interp(hf_corr, [0.0, 0.2, 0.6], [1.0, 1.1, 2.0])),
+              f"HF correlation {hf_corr:+.2f}")
+        hf_sm = max(b["side_mid_db"] for b in highs)
+        if hf_sm > -6.0:
+            lower(1.1, f"HF side/mid {hf_sm:+.1f} dB")
+
+    inst = float(report.get("hf_phase_instability") or 0.0)
+    if inst > 0.30:
+        lower(1.0, f"HF image instability {inst:.2f}")
+    elif inst > 0.18:
+        lower(1.1, f"HF image instability {inst:.2f}")
+    if report["correlation"] < 0.3:
+        lower(1.1, f"overall correlation {report['correlation']:+.2f}")
+
+    if cap < 2.0:
+        plan["cap"], plan["reason"] = cap, reason
+        plan["width"] = float(min(width, max(cap, 1.0)))
+    plan["side_smoothing"] = float(np.clip((inst - 0.10) / 0.25, 0.0, 1.0))
+    return plan
+
+
+def _steady_side_hf(mid: np.ndarray, side: np.ndarray, sr: int, strength: float) -> np.ndarray:
+    """Calm side/mid swings above 8 kHz (phaser-like movement of generated highs).
+
+    Tracks the side-to-mid level ratio over ~100 ms and pulls the side back
+    whenever it surges above its usual ratio. Attenuation only, never a boost.
+    """
+    if strength <= 0 or sr / 2.0 <= SIDE_HF_SPLIT_HZ * 1.2:
+        return side
+    side_low, side_hf = _zero_phase_split(side, sr, SIDE_HF_SPLIT_HZ)
+    _, mid_hf = _zero_phase_split(mid, sr, SIDE_HF_SPLIT_HZ)
+    env_s = _smooth_envelope(side_hf, sr, 8.0)
+    env_m = _smooth_envelope(mid_hf, sr, 8.0)
+    level = env_s + env_m
+    active = level > 0.1 * float(np.median(level)) + 1e-9
+    if np.count_nonzero(active) < sr // 10:
+        return side
+    ratio = env_s / (env_m + 1e-9)
+    usual = float(np.median(ratio[active]))
+    if usual <= 0:
+        return side
+    gain = np.minimum(1.0, usual / np.maximum(ratio, 1e-9)) ** strength
+    gain = np.maximum(gain, 10.0 ** (-9.0 / 20.0))
+    return side_low + side_hf * gain
+
+
+def adaptive_stereo(audio: np.ndarray, sample_rate: int, width: float = 1.3,
+                    report: dict | None = None) -> np.ndarray:
+    """Analysis-guided Mid/Side stage (replaces the fixed widening).
+
+    1. Side removed below 120 Hz: the low end is mono.
+    2. Side steadied above 8 kHz, as much as the measured HF instability calls for.
+    3. Width applied, capped when the source highs are already decorrelated.
+    Without a report it only does 1 and 3 with the width as given.
+    """
+    if audio.ndim < 2 or audio.shape[1] < 2:
+        return audio
+
+    plan = plan_stereo(report, width)
+    left = audio[:, 0].astype(np.float64)
+    right = audio[:, 1].astype(np.float64)
+    mid = (left + right) * 0.5
+    side = (left - right) * 0.5
+
+    _, side = _zero_phase_split(side, sample_rate, BASS_MONO_HZ)
+    side = _steady_side_hf(mid, side, sample_rate, plan["side_smoothing"])
+    side = side * plan["width"]
+
+    result = np.empty(audio.shape, dtype=np.float64)
+    result[:, 0] = mid + side
+    result[:, 1] = mid - side
+    if audio.shape[1] > 2:
+        result[:, 2:] = audio[:, 2:]
+    return _peak_guard(result, audio.dtype)
+
+
+def analog_drift(audio: np.ndarray, sample_rate: int, intensity: float = 0.0) -> np.ndarray:
+    """Optional tape/clock instability: micro pitch drift plus a soft saturation.
+
+    The pitch deviation is the slope of a slowly moving delay, the sum of two
+    wow components and one flutter component. Their slopes add up to at most
+    0.045 % at full intensity. Both channels share the same drift, like one
+    transport, so the stereo image does not move. Fixed seed: same input and
+    settings always give the same output. Off when intensity is 0 (the default).
+    """
+    if intensity <= 0 or audio.shape[0] < 64:
+        return audio
+    intensity = float(min(intensity, 1.0))
+
+    x = np.asarray(audio, dtype=np.float64)
+    stereo = x.ndim > 1
+    chans = x if stereo else x[:, None]
+    n = chans.shape[0]
+
+    from scipy.ndimage import map_coordinates
+
+    rng = np.random.default_rng(2718)
+    dev = DRIFT_MAX_PITCH_DEV * intensity
+    sr2 = sample_rate * 2
+    t = np.arange(n * 2, dtype=np.float64) / sr2
+    delay = np.zeros_like(t)                       # seconds
+    for freq, share in ((0.55, 0.60), (1.30, 0.25), (6.30, 0.15)):   # wow, wow, flutter
+        amp = share * dev / (2.0 * np.pi * freq)   # slope of amp*sin(2*pi*f*t) peaks at share*dev
+        delay += amp * np.sin(2.0 * np.pi * freq * t + rng.uniform(0.0, 2.0 * np.pi))
+    positions = (np.arange(n * 2, dtype=np.float64) - delay * sr2)[None, :]
+
+    # Small asymmetric tanh: unity gain for quiet signals, a touch of 2nd and 3rd harmonic.
+    drive = 1.0 + 0.6 * intensity
+    bias = 0.05
+    blend = 0.3 * intensity
+    out = np.empty_like(chans)
+    for ch in range(chans.shape[1]):
+        up = signal.resample_poly(chans[:, ch], 2, 1)        # interpolate at 2x to keep the top end flat
+        moved = map_coordinates(up, positions, order=3, mode="nearest")
+        y = signal.resample_poly(moved, 1, 2)[:n]
+        sat = (np.tanh(drive * (y + bias)) - np.tanh(drive * bias)) / (drive * (1.0 - np.tanh(drive * bias) ** 2))
+        out[:, ch] = y * (1.0 - blend) + sat * blend
+
+    out -= np.mean(out, axis=0, keepdims=True) - np.mean(chans, axis=0, keepdims=True)
+    return _peak_guard(out if stereo else out[:, 0], audio.dtype)
+
+
+# ────────────────────────────────────────────────────────────
+#  CLEAN MASTER EXPORT  (audio-only containers)
+# ────────────────────────────────────────────────────────────
+
+_WAV_AUDIO_CHUNKS = (b"fmt ", b"fact", b"data")
+_FLAC_BLOCK_NAMES = {0: "STREAMINFO", 1: "PADDING", 2: "APPLICATION", 3: "SEEKTABLE",
+                     4: "VORBIS_COMMENT", 5: "CUESHEET", 6: "PICTURE"}
+_FLAC_AUDIO_BLOCKS = (0, 3)
+
+
+def _strip_wav(data: bytes) -> tuple[bytes, list]:
+    declared = int.from_bytes(data[4:8], "little") + 8
+    end = declared if 12 < declared <= len(data) else len(data)
+    removed = ["trailing data"] if len(data) > end else []
+    kept, pos = {}, 12
+    while pos + 8 <= end:
+        cid = data[pos:pos + 4]
+        size = int.from_bytes(data[pos + 4:pos + 8], "little")
+        body = data[pos + 8:min(pos + 8 + size, end)]
+        if cid in _WAV_AUDIO_CHUNKS and cid not in kept:
+            kept[cid] = body
+        else:
+            tag = cid.decode("latin-1", "replace").strip() or "?"
+            if cid == b"LIST":
+                tag = f"LIST/{body[:4].decode('latin-1', 'replace').strip()}"
+            removed.append(tag)
+        pos += 8 + size + (size % 2)
+    if b"fmt " not in kept or b"data" not in kept:
+        return data, []
+    payload = b"WAVE"
+    for cid in _WAV_AUDIO_CHUNKS:
+        if cid in kept:
+            body = kept[cid]
+            payload += cid + len(body).to_bytes(4, "little") + body + (b"\x00" if len(body) % 2 else b"")
+    return b"RIFF" + len(payload).to_bytes(4, "little") + payload, removed
+
+
+def _strip_flac(data: bytes) -> tuple[bytes, list]:
+    removed, pos = [], 0
+    if data[:3] == b"ID3" and len(data) > 10:
+        size = 0
+        for b in data[6:10]:
+            size = (size << 7) | (b & 0x7F)
+        pos = 10 + size + (10 if data[5] & 0x10 else 0)
+        removed.append("ID3v2")
+    if data[pos:pos + 4] != b"fLaC":
+        return data, []
+    pos += 4
+    blocks, last = [], False
+    while not last and pos + 4 <= len(data):
+        header = data[pos]
+        last, btype = bool(header & 0x80), header & 0x7F
+        size = int.from_bytes(data[pos + 1:pos + 4], "big")
+        body = data[pos + 4:pos + 4 + size]
+        if btype in _FLAC_AUDIO_BLOCKS:
+            blocks.append((btype, body))
+        else:
+            removed.append(_FLAC_BLOCK_NAMES.get(btype, f"block {btype}"))
+        pos += 4 + size
+    if not blocks or blocks[0][0] != 0:
+        return data, []
+    frames = data[pos:]
+    if len(frames) >= 128 and frames[-128:-125] == b"TAG":
+        frames = frames[:-128]
+        removed.append("ID3v1")
+    out = b"fLaC"
+    for i, (btype, body) in enumerate(blocks):
+        flag = 0x80 if i == len(blocks) - 1 else 0x00
+        out += bytes([flag | btype]) + len(body).to_bytes(3, "big") + body
+    return out + frames, removed
+
+
+def strip_container_metadata(data: bytes) -> tuple[bytes, list]:
+    """Rewrite a WAV or FLAC file with its audio chunks only.
+
+    WAV keeps fmt, fact and data (LIST/INFO, bext, iXML, id3, cue, PEAK... go).
+    FLAC keeps STREAMINFO and SEEKTABLE (tags, pictures, padding, ID3 go).
+    The audio payload is copied byte for byte. Returns (bytes, removed names);
+    a file that is already clean comes back identical with an empty list.
+    Unknown containers (RF64, MP3, OGG) are returned unchanged.
+    """
+    try:
+        if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+            return _strip_wav(data)
+        if data[:4] == b"fLaC" or data[:3] == b"ID3":
+            return _strip_flac(data)
+    except Exception:
+        pass
+    return data, []
+
+
+def clean_master_file(path: str) -> list:
+    """Strip non-audio chunks from a WAV/FLAC file in place. Returns what was removed."""
+    with open(path, "rb") as fh:
+        data = fh.read()
+    cleaned, removed = strip_container_metadata(data)
+    if cleaned != data:
+        with open(path, "wb") as fh:
+            fh.write(cleaned)
+    return removed
+
+
 def _read_audio_bytes(raw: bytes, name: str = "") -> tuple[np.ndarray, int]:
     """Decode audio from memory, falling back to a temp file when needed."""
     import io
@@ -1146,11 +1543,13 @@ def wash_track(
     phase_intensity: float = 0.6,
     stereo_width: float = 1.3,
     hf_intensity: float = 0.5,
+    air_intensity: float = 0.5,
     harmonic_intensity: float = 0.25,
     jitter_intensity: float = 0.3,
     noise_intensity: float = 0.2,
     multiband_intensity: float = 0.3,
     tape_intensity: float = 0.25,
+    drift_intensity: float = 0.0,
     glue_intensity: float = 0.3,
     mseq_intensity: float = 0.25,
     clip_intensity: float = 0.2,
@@ -1160,7 +1559,15 @@ def wash_track(
     verbose: bool = True,
     progress_callback=None,
     return_before_after: bool = False,
+    clean_master: bool = False,
+    analysis: dict | None = None,
 ) -> str | tuple[str, np.ndarray, np.ndarray, int, float, float]:
+    """Run the chain and write output_path (.wav or .flac, 16-bit).
+
+    The source is analysed first (or pass a report from analyze_source as
+    `analysis`); the report steers the stereo and air stages. With
+    clean_master the written file keeps its audio chunks only.
+    """
 
     if not os.path.exists(input_path):
         raise FileNotFoundError(f"Input file not found: {input_path}")
@@ -1174,6 +1581,30 @@ def wash_track(
         audio = np.stack([audio, audio], axis=1)
         if verbose:
             print("  Mono detected — duplicated to stereo")
+
+    # Analyse the whole source before any trim, so a preview takes the same
+    # decisions as the full run.
+    if analysis is None:
+        analysis = analyze_source(audio, sr)
+    band_limit = analysis.get("band_limit")
+    stereo_plan = plan_stereo(analysis, stereo_width)
+
+    def stage_on(key: str) -> bool:
+        return enabled_stages is None or enabled_stages.get(key, True)
+
+    if verbose and stage_on("stereo"):
+        if stereo_plan["cap"] is not None and stereo_plan["width"] < stereo_plan["requested"]:
+            print(f"  Stereo   : width {stereo_plan['requested']:.2f} capped to "
+                  f"{stereo_plan['width']:.2f} ({stereo_plan['reason']})")
+        if stereo_plan["side_smoothing"] > 0:
+            print(f"  Stereo   : HF side steadying at {stereo_plan['side_smoothing']:.0%}")
+    if verbose and stage_on("air"):
+        dose = air_dosage(band_limit, sr, air_intensity)
+        if dose > 0.01:
+            print(f"  Air      : wall at {band_limit['cutoff_hz']/1000:.1f} kHz, "
+                  f"{band_limit['drop_db']:.0f} dB drop, dosage {dose:.0%}")
+        else:
+            print("  Air      : no band limit to rebuild, stage will pass through")
 
     # Trim to max_seconds for preview mode
     if max_seconds is not None:
@@ -1198,14 +1629,16 @@ def wash_track(
         # (key, display_name, processing_function)
         # Audio enhancement
         ("phase",     "Stereo depth",         lambda a: phase_decorrelation(a, sr, intensity=phase_intensity)),
-        ("stereo",    "Stereo width",         lambda a: stereo_widening(a, width=stereo_width)),
+        ("stereo",    "Adaptive stereo",      lambda a: adaptive_stereo(a, sr, width=stereo_width, report=analysis)),
         ("hf",        "HF refinement",        lambda a: hf_artifact_smoothing(a, sr, intensity=hf_intensity)),
+        ("air",       "Air restoration",      lambda a: air_restoration(a, sr, intensity=air_intensity, band_limit=band_limit)),
         ("harmonic",  "Harmonic enrichment",  lambda a: harmonic_enrichment(a, intensity=harmonic_intensity)),
         ("jitter",    "Timing humanizer",     lambda a: micro_timing_jitter(a, sr, intensity=jitter_intensity)),
         ("noise",     "Ambience shaping",     lambda a: spectral_noise_shaping(a, sr, intensity=noise_intensity)),
         # Pre-mastering
         ("multiband", "Multiband compressor", lambda a: multiband_compressor(a, sr, intensity=multiband_intensity)),
         ("tape",      "Tape saturation",      lambda a: tape_saturation(a, intensity=tape_intensity)),
+        ("drift",     "Analog drift",         lambda a: analog_drift(a, sr, intensity=drift_intensity)),
         ("glue",      "Glue compressor",      lambda a: glue_compressor(a, sr, intensity=glue_intensity)),
         ("mseq",      "Mid/Side EQ",          lambda a: midside_eq(a, sr, intensity=mseq_intensity)),
         ("clip",      "Soft clipper",         lambda a: soft_clipper(a, intensity=clip_intensity)),
@@ -1213,7 +1646,7 @@ def wash_track(
     ]
 
     for i, (key, name, fn) in enumerate(steps):
-        skipped = enabled_stages is not None and not enabled_stages.get(key, True)
+        skipped = not stage_on(key) or (key == "drift" and drift_intensity <= 0)
         if verbose:
             tag = " [OFF]" if skipped else ""
             print(f"  [{i+1:2d}/{len(steps)}] {name}{tag} ...")
@@ -1226,8 +1659,11 @@ def wash_track(
     lufs_after = meter.integrated_loudness(audio)
 
     sf.write(output_path, audio, sr, subtype='PCM_16')
+    removed = clean_master_file(output_path) if clean_master else None
 
     if verbose:
+        if removed is not None:
+            print(f"  Clean    : {'removed ' + ', '.join(removed) if removed else 'container already audio-only'}")
         lufs_b = f"{lufs_before:.1f}" if not np.isinf(lufs_before) else "N/A"
         lufs_a = f"{lufs_after:.1f}" if not np.isinf(lufs_after) else "N/A"
         print(f"  LUFS     : {lufs_b} -> {lufs_a}")
@@ -1244,11 +1680,13 @@ def wash_track_bytes(
     phase_intensity: float = 0.6,
     stereo_width: float = 1.3,
     hf_intensity: float = 0.5,
+    air_intensity: float = 0.5,
     harmonic_intensity: float = 0.25,
     jitter_intensity: float = 0.3,
     noise_intensity: float = 0.2,
     multiband_intensity: float = 0.3,
     tape_intensity: float = 0.25,
+    drift_intensity: float = 0.0,
     glue_intensity: float = 0.3,
     mseq_intensity: float = 0.25,
     clip_intensity: float = 0.2,
@@ -1256,6 +1694,9 @@ def wash_track_bytes(
     enabled_stages: dict[str, bool] | None = None,
     max_seconds: float | None = None,
     progress_callback=None,
+    clean_master: bool = False,
+    out_format: str = "wav",
+    analysis: dict | None = None,
 ) -> tuple[bytes, int, float, np.ndarray, np.ndarray, float, float]:
     """Process from bytes, return (output_bytes, sr, duration, audio_before, audio_after, lufs_before, lufs_after)."""
     ext = os.path.splitext(filename)[1].lower() or ".wav"
@@ -1263,7 +1704,7 @@ def wash_track_bytes(
         tmp_in.write(input_bytes)
         tmp_in_path = tmp_in.name
 
-    tmp_out_path = tmp_in_path + "_washed.wav"
+    tmp_out_path = tmp_in_path + ("_washed.flac" if out_format == "flac" else "_washed.wav")
 
     try:
         result = wash_track(
@@ -1272,11 +1713,13 @@ def wash_track_bytes(
             phase_intensity=phase_intensity,
             stereo_width=stereo_width,
             hf_intensity=hf_intensity,
+            air_intensity=air_intensity,
             harmonic_intensity=harmonic_intensity,
             jitter_intensity=jitter_intensity,
             noise_intensity=noise_intensity,
             multiband_intensity=multiband_intensity,
             tape_intensity=tape_intensity,
+            drift_intensity=drift_intensity,
             glue_intensity=glue_intensity,
             mseq_intensity=mseq_intensity,
             clip_intensity=clip_intensity,
@@ -1286,6 +1729,8 @@ def wash_track_bytes(
             verbose=False,
             progress_callback=progress_callback,
             return_before_after=True,
+            clean_master=clean_master,
+            analysis=analysis,
         )
         _, audio_before, audio_after, sr, lufs_before, lufs_after = result
         duration = len(audio_after) / sr
@@ -1351,7 +1796,8 @@ def launch_streamlit():
             with st.expander("Source analysis", expanded=False):
                 st.caption(
                     "Measures what the file reveals about itself before any processing. "
-                    "Read-only: nothing is modified, tags and provenance markings are left untouched."
+                    "Read-only: the source file is not modified. The same measurements steer "
+                    "the Stereo Width and Air Restoration stages when you wash the track."
                 )
                 if st.button("Analyse source", use_container_width=True, key="btn_analyse"):
                     target = uploaded_files[0]
@@ -1391,7 +1837,9 @@ def launch_streamlit():
                         st.caption(" | ".join(f"{k}: {v}" for k, v in list(tags.items())[:10]))
                     st.caption(
                         "Generated tracks carry provenance markings so platforms and listeners can "
-                        "identify them. TrackWasher reads them and leaves them in place."
+                        "identify them. The analysis only reads them. The washed file is a new render "
+                        "and does not carry the source tags, so declare AI-generated content to your "
+                        "distributor where it asks for it."
                     )
 
         st.markdown("---")
@@ -1413,11 +1861,11 @@ def launch_streamlit():
         )
 
         if preset_name in user_presets:
-            preset_vals = user_presets[preset_name]
+            preset_vals = resolve_preset(user_presets[preset_name])
         elif PRESETS.get(preset_name):
-            preset_vals = PRESETS[preset_name]
+            preset_vals = resolve_preset(PRESETS[preset_name])
         else:
-            preset_vals = DEFAULTS
+            preset_vals = resolve_preset(None)
 
         # Save / Delete preset controls (save executes after sliders are defined)
         sc1, sc2 = st.columns([0.7, 0.3])
@@ -1443,12 +1891,21 @@ def launch_streamlit():
         c1, c2 = st.columns([0.07, 0.93])
         en_stereo = c1.checkbox("On", value=True, label_visibility="collapsed", key="en_stereo", help="Enable/disable this stage")
         stereo_w = c2.slider("Stereo Width", 1.0, 2.0, preset_vals["stereo"], 0.05,
-                             help="Widens the stereo image. Above 1.6 may affect mono compatibility.", disabled=not en_stereo)
+                             help="Maximum width. The stage also makes the low end mono below 120 Hz, steadies "
+                                  "the high-frequency side, and lowers the width by itself when the source "
+                                  "highs are already decorrelated.", disabled=not en_stereo)
 
         c1, c2 = st.columns([0.07, 0.93])
         en_hf = c1.checkbox("On", value=True, label_visibility="collapsed", key="en_hf", help="Enable/disable this stage")
         hf_i = c2.slider("HF Refinement", 0.0, 1.0, preset_vals["hf"], 0.05,
                           help="Smooths and refines high-frequency clarity above 12kHz.", disabled=not en_hf)
+
+        c1, c2 = st.columns([0.07, 0.93])
+        en_air = c1.checkbox("On", value=True, label_visibility="collapsed", key="en_air", help="Enable/disable this stage")
+        air_i = c2.slider("Air Restoration", 0.0, 1.0, preset_vals["air"], 0.05,
+                          help="Rebuilds harmonics above the band limit found by the analysis. The amount "
+                               "follows how hard the spectrum drops. Does nothing if there is no wall.",
+                          disabled=not en_air)
 
         c1, c2 = st.columns([0.07, 0.93])
         en_harmonic = c1.checkbox("On", value=True, label_visibility="collapsed", key="en_harmonic", help="Enable/disable this stage")
@@ -1498,10 +1955,29 @@ def launch_streamlit():
         lufs_target = c2.slider("Target LUFS", -24.0, -8.0, preset_vals["lufs"], 0.5,
                                 help="-14 = Spotify/YouTube. -11 = louder. -16 = more dynamic.", disabled=not en_lufs)
 
+        # ── Advanced settings (opt-in) ──
+        with st.expander("Advanced settings", expanded=False):
+            c1, c2 = st.columns([0.07, 0.93])
+            en_drift = c1.checkbox("On", value=preset_vals["drift"] > 0, label_visibility="collapsed",
+                                   key="en_drift", help="Enable/disable this stage")
+            drift_i = c2.slider("Analog Drift", 0.05, 1.0, preset_vals["drift"] if preset_vals["drift"] > 0 else 0.3, 0.05,
+                                help="Tape/clock instability: pitch drifts by less than 0.05 %, plus a soft "
+                                     "saturation. Loosens a rigid render and helps the mix hold together. "
+                                     "Off by default.", disabled=not en_drift)
+            st.markdown('<p class="section-label">Export</p>', unsafe_allow_html=True)
+            out_format = st.selectbox("Output format", ["WAV", "FLAC"], index=0, key="out_format",
+                                      help="Both are written at 16-bit, at the source sample rate.").lower()
+            clean_master = st.checkbox(
+                "Clean Master (audio-only container)", value=False, key="clean_master",
+                help="Rewrites the exported file with its audio chunks only: no LIST/INFO, bext, ID3 or "
+                     "tag blocks. The audio is untouched. It does not replace declaring AI-generated "
+                     "content to a distributor that asks for it.")
+        drift_value = drift_i if en_drift else 0.0
+
         enabled_stages = {
-            "phase": en_phase, "stereo": en_stereo, "hf": en_hf,
+            "phase": en_phase, "stereo": en_stereo, "hf": en_hf, "air": en_air,
             "harmonic": en_harmonic, "jitter": en_jitter, "noise": en_noise,
-            "multiband": en_multiband, "tape": en_tape, "glue": en_glue,
+            "multiband": en_multiband, "tape": en_tape, "drift": en_drift, "glue": en_glue,
             "mseq": en_mseq, "clip": en_clip, "lufs": en_lufs,
         }
 
@@ -1513,9 +1989,9 @@ def launch_streamlit():
             else:
                 up = load_user_presets()
                 up[pname] = {
-                    "phase": phase_i, "stereo": stereo_w, "hf": hf_i,
+                    "phase": phase_i, "stereo": stereo_w, "hf": hf_i, "air": air_i,
                     "harmonic": harmonic_i, "jitter": jitter_i, "noise": noise_i,
-                    "multiband": multiband_i, "tape": tape_i, "glue": glue_i,
+                    "multiband": multiband_i, "tape": tape_i, "drift": drift_value, "glue": glue_i,
                     "mseq": mseq_i, "clip": clip_i, "lufs": lufs_target,
                 }
                 save_user_presets(up)
@@ -1539,13 +2015,15 @@ def launch_streamlit():
     # ── Shared processing kwargs ──
     _proc_kwargs = dict(
         phase_intensity=phase_i, stereo_width=stereo_w,
-        hf_intensity=hf_i, harmonic_intensity=harmonic_i,
+        hf_intensity=hf_i, air_intensity=air_i, harmonic_intensity=harmonic_i,
         jitter_intensity=jitter_i, noise_intensity=noise_i,
-        multiband_intensity=multiband_i, tape_intensity=tape_i,
+        multiband_intensity=multiband_i, tape_intensity=tape_i, drift_intensity=drift_value,
         glue_intensity=glue_i, mseq_intensity=mseq_i,
         clip_intensity=clip_i, target_lufs=lufs_target,
         enabled_stages=enabled_stages,
+        clean_master=clean_master, out_format=out_format,
     )
+    out_mime = "audio/flac" if out_format == "flac" else "audio/wav"
 
     with col_right:
         st.subheader("Output")
@@ -1579,6 +2057,7 @@ def launch_streamlit():
                 st.session_state.preview_before = raw_bytes
                 st.session_state.preview_after = out_bytes
                 st.session_state.preview_lufs = (lb, la)
+                st.session_state.preview_mime = out_mime
             except Exception as e:
                 progress_bar.empty()
                 st.error(f"Preview failed: {e}")
@@ -1599,7 +2078,7 @@ def launch_streamlit():
             pc1.caption("Before")
             pc1.audio(st.session_state.preview_before, format="audio/wav")
             pc2.caption("After")
-            pc2.audio(st.session_state.preview_after, format="audio/wav")
+            pc2.audio(st.session_state.preview_after, format=st.session_state.get("preview_mime", "audio/wav"))
             st.markdown("---")
 
         # ── Full processing ──
@@ -1634,12 +2113,12 @@ def launch_streamlit():
                         progress_callback=on_progress, **_proc_kwargs,
                     )
 
-                    out_name = os.path.splitext(uf.name)[0] + "_washed.wav"
-                    tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+                    out_name = os.path.splitext(uf.name)[0] + "_washed." + out_format
+                    tmp = tempfile.NamedTemporaryFile(suffix="." + out_format, delete=False)
                     tmp.write(out_bytes)
                     tmp.close()
                     meta_list.append({
-                        "name": out_name, "path": tmp.name, "sr": sr,
+                        "name": out_name, "path": tmp.name, "sr": sr, "mime": out_mime,
                         "duration": duration, "lufs_before": lb, "lufs_after": la,
                     })
 
@@ -1673,7 +2152,7 @@ def launch_streamlit():
 
             if len(meta) == 1:
                 dl_label = f"Download {st.session_state.washed_dl_name}"
-                dl_mime = "audio/wav"
+                dl_mime = meta[0].get("mime", "audio/wav")
             else:
                 dl_label = f"Download all {len(meta)} tracks (ZIP)"
                 dl_mime = "application/zip"
@@ -1700,7 +2179,7 @@ def launch_streamlit():
 
                 if os.path.exists(m["path"]):
                     with open(m["path"], "rb") as f:
-                        st.audio(f.read(), format="audio/wav")
+                        st.audio(f.read(), format=m.get("mime", "audio/wav"))
                 st.caption(f"{m['sr']} Hz  |  {m['duration']:.2f}s")
                 if idx < len(meta) - 1:
                     st.markdown("---")
@@ -1716,19 +2195,21 @@ def launch_streamlit():
         steps_info = [
             ("Audio Enhancement", [
                 ("1. Stereo Depth", "Enriches stereo field with natural L/R variation."),
-                ("2. Stereo Width", "Mid/Side expansion for a spacious, immersive mix."),
+                ("2. Adaptive Stereo", "Mono below 120 Hz, steadier HF side, width capped by the analysis."),
                 ("3. HF Refinement", "Smooths and refines high-frequency clarity."),
-                ("4. Harmonic Enrichment", "Adds warm analog-style harmonics."),
-                ("5. Timing Humanizer", "Introduces natural micro-timing feel."),
-                ("6. Ambience Shaping", "Adds organic room character and depth."),
+                ("4. Air Restoration", "Rebuilds harmonics above the detected band limit."),
+                ("5. Harmonic Enrichment", "Adds warm analog-style harmonics."),
+                ("6. Timing Humanizer", "Introduces natural micro-timing feel."),
+                ("7. Ambience Shaping", "Adds organic room character and depth."),
             ]),
             ("Pre-Mastering", [
-                ("7. Multiband Compressor", "3-band dynamics control (low/mid/high)."),
-                ("8. Tape Saturation", "Analog tape warmth and character."),
-                ("9. Glue Compressor", "Bus compression for mix cohesion."),
-                ("10. Mid/Side EQ", "Bass tightening + air boost + presence."),
-                ("11. Soft Clipper", "Transparent loudness maximization."),
-                ("12. LUFS Normalization", "Loudness normalization + true peak limiting."),
+                ("8. Multiband Compressor", "3-band dynamics control (low/mid/high)."),
+                ("9. Tape Saturation", "Analog tape warmth and character."),
+                ("10. Analog Drift", "Optional micro pitch drift + soft saturation (off by default)."),
+                ("11. Glue Compressor", "Bus compression for mix cohesion."),
+                ("12. Mid/Side EQ", "Bass tightening + air boost + presence."),
+                ("13. Soft Clipper", "Transparent loudness maximization."),
+                ("14. LUFS Normalization", "Loudness normalization + true peak limiting."),
             ]),
         ]
         for section, items in steps_info:
@@ -1757,15 +2238,19 @@ if _is_streamlit():
 elif __name__ == "__main__":
     parser = argparse.ArgumentParser(description="TrackWasher — Pre-mastering & audio enhancement for AI-generated music")
     parser.add_argument("input", nargs="?", help="Input audio file (WAV, FLAC, MP3, OGG)")
-    parser.add_argument("output", nargs="?", help="Output WAV file")
+    parser.add_argument("output", nargs="?", help="Output file (.wav or .flac)")
     parser.add_argument("--phase", type=float, default=None, help="Phase decorrelation (0-1)")
     parser.add_argument("--stereo", type=float, default=None, help="Stereo widening (1.0-2.0)")
     parser.add_argument("--hf", type=float, default=None, help="HF smoothing (0-1)")
+    parser.add_argument("--air", type=float, default=None,
+                        help="Air restoration above the detected band limit (0-1)")
     parser.add_argument("--harmonic", type=float, default=None, help="Harmonic enrichment (0-1)")
     parser.add_argument("--jitter", type=float, default=None, help="Micro-timing jitter (0-1)")
     parser.add_argument("--noise", type=float, default=None, help="Spectral noise shaping (0-1)")
     parser.add_argument("--multiband", type=float, default=None, help="Multiband compressor (0-1)")
     parser.add_argument("--tape", type=float, default=None, help="Tape saturation (0-1)")
+    parser.add_argument("--drift", type=float, default=None,
+                        help="Analog drift: micro pitch instability + soft saturation (0-1, off by default)")
     parser.add_argument("--glue", type=float, default=None, help="Glue compressor (0-1)")
     parser.add_argument("--mseq", type=float, default=None, help="Mid/Side EQ (0-1)")
     parser.add_argument("--clip", type=float, default=None, help="Soft clipper (0-1)")
@@ -1775,13 +2260,14 @@ elif __name__ == "__main__":
     parser.add_argument("--analyze", action="store_true",
                         help="Print a source analysis report and exit "
                              "(or analyse then process if an output file is given)")
-    parser.add_argument("--disable", nargs="+", default=[],
-                        choices=["phase", "stereo", "hf", "harmonic", "jitter", "noise",
-                                 "multiband", "tape", "glue", "mseq", "clip", "lufs"],
+    parser.add_argument("--disable", nargs="+", default=[], choices=STAGE_KEYS,
                         help="Disable specific processing stages")
+    parser.add_argument("--clean-master", action="store_true",
+                        help="Write an audio-only container: no LIST/INFO, bext, ID3 or tag blocks")
 
     args = parser.parse_args()
 
+    _rep = None
     if args.analyze and args.input:
         _audio, _sr = load_audio(args.input)
         _rep = analyze_source(_audio, _sr)
@@ -1808,17 +2294,14 @@ elif __name__ == "__main__":
         else:
             vals = DEFAULTS.copy()
 
-        for key in ["phase", "stereo", "hf", "harmonic", "jitter", "noise",
-                     "multiband", "tape", "glue", "mseq", "clip", "lufs"]:
+        for key in STAGE_KEYS:
             cli_val = getattr(args, key, None)
             if cli_val is not None:
                 vals[key] = cli_val
 
         cli_enabled = None
         if args.disable:
-            all_keys = ["phase", "stereo", "hf", "harmonic", "jitter", "noise",
-                        "multiband", "tape", "glue", "mseq", "clip", "lufs"]
-            cli_enabled = {k: (k not in args.disable) for k in all_keys}
+            cli_enabled = {k: (k not in args.disable) for k in STAGE_KEYS}
 
         wash_track(
             input_path=args.input,
@@ -1826,16 +2309,20 @@ elif __name__ == "__main__":
             phase_intensity=vals["phase"],
             stereo_width=vals["stereo"],
             hf_intensity=vals["hf"],
+            air_intensity=vals["air"],
             harmonic_intensity=vals["harmonic"],
             jitter_intensity=vals["jitter"],
             noise_intensity=vals["noise"],
             multiband_intensity=vals["multiband"],
             tape_intensity=vals["tape"],
+            drift_intensity=vals["drift"],
             glue_intensity=vals["glue"],
             mseq_intensity=vals["mseq"],
             clip_intensity=vals["clip"],
             target_lufs=vals["lufs"],
             enabled_stages=cli_enabled,
+            clean_master=args.clean_master,
+            analysis=_rep if _rep is not None and _rep["channels"] >= 2 else None,
         )
     else:
         parser.print_help()

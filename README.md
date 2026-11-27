@@ -2,12 +2,12 @@
 
 Pre-mastering and audio enhancement for AI-generated music.
 
-AI music platforms like Suno and Udio produce impressive results, but the raw output often needs polish before it's ready for release. TrackWasher bridges the gap between AI generation and professional-quality audio with a 12-stage processing chain — enhancing stereo depth, adding analog warmth, humanizing timing, and delivering broadcast-ready loudness.
+AI music platforms like Suno and Udio produce impressive results, but the raw output often needs polish before it's ready for release. TrackWasher bridges the gap between AI generation and professional-quality audio with a 14-stage processing chain — steadying the stereo image, rebuilding missing air, adding analog warmth, humanizing timing, and delivering broadcast-ready loudness. The source is analysed first, and the measurements steer the stereo and air stages.
 
 [![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://trackaicleaner.streamlit.app)
 [![Try it online](https://img.shields.io/badge/Try%20it%20online-trackaicleaner.streamlit.app-FF4B4B?logo=streamlit&logoColor=white)](https://trackaicleaner.streamlit.app)
 
-![Version](https://img.shields.io/badge/Version-3.5-purple)
+![Version](https://img.shields.io/badge/Version-3.6-purple)
 ![Python](https://img.shields.io/badge/Python-3.9%2B-blue)
 ![License](https://img.shields.io/badge/License-CC%20BY--NC%204.0-green)
 
@@ -15,29 +15,31 @@ AI music platforms like Suno and Udio produce impressive results, but the raw ou
 
 ## What it does
 
-### Audio Enhancement (stages 1-6)
+### Audio Enhancement (stages 1-7)
 
 | Stage | What it does | Why it matters |
 |---|---|---|
 | **Stereo Depth** | Enriches the stereo field with natural L/R variation | Gives the mix a more three-dimensional, immersive feel |
-| **Stereo Width** | Mid/Side expansion for a spacious mix | Makes the track sound wider and more open |
+| **Adaptive Stereo** | Mono below 120 Hz, steadier high-frequency side, width capped by the analysis | Widens only as far as the source can take, and keeps the mix mono-compatible |
 | **HF Refinement** | Smooths and refines clarity above 12kHz | Cleans up harsh high frequencies for a polished top end |
+| **Air Restoration** | Rebuilds harmonics above the detected band limit | Gives back the top octave that many generated tracks are missing |
 | **Harmonic Enrichment** | Adds subtle even harmonics | Brings analog warmth and musical richness |
 | **Timing Humanizer** | Introduces natural micro-timing variations | Gives performances a more human, groovy feel |
 | **Ambience Shaping** | Adds organic room character | Makes the noise floor sound natural, like a real recording environment |
 
-### Pre-Mastering (stages 7-12)
+### Pre-Mastering (stages 8-14)
 
 | Stage | What it does | Why it matters |
 |---|---|---|
 | **Multiband Compressor** | 3-band dynamics (low/mid/high) | Tightens the mix and balances frequency ranges |
 | **Tape Saturation** | Analog tape warmth and character | Adds the musical nonlinearity of vintage equipment |
+| **Analog Drift** | Optional micro pitch drift (< 0.05 %) and soft saturation, off by default | Loosens a rigid render and helps the mix hold together |
 | **Glue Compressor** | Stereo bus compression | Makes all elements feel cohesive, like a professional mix |
 | **Mid/Side EQ** | Spatial frequency shaping | Tightens bass, adds air and presence for clarity |
 | **Soft Clipper** | Transparent loudness maximization | Extra headroom without audible distortion |
 | **LUFS Normalization** | Loudness + true peak limiting | Meets streaming platform standards (-14 LUFS) |
 
-All stages have adjustable intensity (0.0 to 1.0). Defaults are tuned for transparent, musical processing.
+All stages have adjustable intensity (0.0 to 1.0). Defaults are tuned for transparent, musical processing. Air Restoration does nothing when the analysis finds no band limit, so a file that already has its air passes through untouched.
 
 ---
 
@@ -58,7 +60,7 @@ https://github.com/mikecastrodemaria/trackwasher.pinokio.git
 
 ### Manual Install
 
-> **MP3 support** requires [ffmpeg](https://ffmpeg.org/) installed on your system (`brew install ffmpeg` / `apt install ffmpeg` / `choco install ffmpeg`).
+> **MP3 input** is decoded by libsndfile (1.1 or newer, bundled with the `soundfile` package), so no extra install is needed. Only if your system ships an older libsndfile does TrackWasher fall back to [ffmpeg](https://ffmpeg.org/) (`brew install ffmpeg` / `apt install ffmpeg` / `choco install ffmpeg`).
 >
 > **Windows note:** The install scripts automatically detect and use native Windows Python, even if MSYS2/Cygwin Python is also installed.
 
@@ -113,8 +115,14 @@ python trackwasher.py input.wav output.wav --phase 0.8 --stereo 1.5 --hf 0.7 --m
 # Disable specific stages
 python trackwasher.py input.wav output.wav --disable jitter tape glue
 
-# MP3/FLAC input (output is always WAV)
+# MP3/FLAC input
 python trackwasher.py input.mp3 output.wav --preset udio
+
+# FLAC output with an audio-only container, analog drift switched on
+python trackwasher.py input.wav output.flac --preset suno --drift 0.4 --clean-master
+
+# Print the source analysis only
+python trackwasher.py input.wav --analyze
 ```
 
 ---
@@ -123,14 +131,14 @@ python trackwasher.py input.mp3 output.wav --preset udio
 
 Optimized settings for music from specific AI platforms:
 
-| Preset | Stereo Depth | Width | HF | Harmonics | Humanizer | Ambience | Multiband | Tape | Glue | M/S EQ | Clip | LUFS |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| **Suno** | 0.7 | 1.4 | 0.7 | 0.3 | 0.4 | 0.3 | 0.5 | 0.4 | 0.4 | 0.4 | 0.3 | -14 |
-| **Udio** | 0.6 | 1.3 | 0.8 | 0.2 | 0.3 | 0.25 | 0.4 | 0.35 | 0.35 | 0.3 | 0.25 | -14 |
-| **Generic AI** | 0.6 | 1.3 | 0.5 | 0.25 | 0.3 | 0.2 | 0.3 | 0.25 | 0.3 | 0.25 | 0.2 | -14 |
-| **Light Touch** | 0.3 | 1.1 | 0.3 | 0.1 | 0.2 | 0.1 | 0.15 | 0.1 | 0.15 | 0.1 | 0.1 | -14 |
+| Preset | Stereo Depth | Width | HF | Air | Harmonics | Humanizer | Ambience | Multiband | Tape | Glue | M/S EQ | Clip | LUFS |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| **Suno** | 0.7 | 1.4 | 0.7 | 0.6 | 0.3 | 0.4 | 0.3 | 0.5 | 0.4 | 0.4 | 0.4 | 0.3 | -14 |
+| **Udio** | 0.6 | 1.3 | 0.8 | 0.5 | 0.2 | 0.3 | 0.25 | 0.4 | 0.35 | 0.35 | 0.3 | 0.25 | -14 |
+| **Generic AI** | 0.6 | 1.3 | 0.5 | 0.5 | 0.25 | 0.3 | 0.2 | 0.3 | 0.25 | 0.3 | 0.25 | 0.2 | -14 |
+| **Light Touch** | 0.3 | 1.1 | 0.3 | 0.3 | 0.1 | 0.2 | 0.1 | 0.15 | 0.1 | 0.15 | 0.1 | 0.1 | -14 |
 
-CLI: `--preset suno`, `--preset udio`, `--preset generic`, or `--preset light`. Individual parameters can still override preset values.
+CLI: `--preset suno`, `--preset udio`, `--preset generic`, or `--preset light`. Individual parameters can still override preset values. Analog Drift is off in every preset.
 
 ---
 
@@ -141,8 +149,9 @@ CLI: `--preset suno`, `--preset udio`, `--preset generic`, or `--preset light`. 
 | Parameter | CLI flag | Default | Range | Effect when increased |
 |---|---|---|---|---|
 | Stereo Depth | `--phase` | 0.6 | 0.0 – 1.0 | Richer stereo depth |
-| Stereo Width | `--stereo` | 1.3 | 1.0 – 2.0 | Wider stereo image |
+| Stereo Width | `--stereo` | 1.3 | 1.0 – 2.0 | Wider stereo image, up to the cap set by the analysis |
 | HF Refinement | `--hf` | 0.5 | 0.0 – 1.0 | Smoother high frequencies |
+| Air Restoration | `--air` | 0.5 | 0.0 – 1.0 | More rebuilt air above the band limit |
 | Harmonic Enrichment | `--harmonic` | 0.25 | 0.0 – 1.0 | More analog warmth |
 | Timing Humanizer | `--jitter` | 0.3 | 0.0 – 1.0 | More natural timing feel |
 | Ambience Shaping | `--noise` | 0.2 | 0.0 – 1.0 | More room character |
@@ -153,21 +162,33 @@ CLI: `--preset suno`, `--preset udio`, `--preset generic`, or `--preset light`. 
 |---|---|---|---|---|
 | Multiband Compressor | `--multiband` | 0.3 | 0.0 – 1.0 | Tighter per-band dynamics |
 | Tape Saturation | `--tape` | 0.25 | 0.0 – 1.0 | More analog character |
+| Analog Drift | `--drift` | 0.0 (off) | 0.0 – 1.0 | More pitch drift and saturation |
 | Glue Compressor | `--glue` | 0.3 | 0.0 – 1.0 | More mix cohesion |
 | Mid/Side EQ | `--mseq` | 0.25 | 0.0 – 1.0 | More spatial shaping |
 | Soft Clipper | `--clip` | 0.2 | 0.0 – 1.0 | More loudness headroom |
 | Target LUFS | `--lufs` | -14.0 | -24 – -8 | Louder output |
 
-> **Note:** Stereo width above 1.6 may affect mono compatibility (phone speakers, some Bluetooth).
+### Export
+
+| Option | CLI | Default | Effect |
+|---|---|---|---|
+| Output format | extension of the output file (`.wav` or `.flac`) | WAV | Both are written at 16-bit, at the source sample rate |
+| Clean Master | `--clean-master` | off | Rewrites the file with its audio chunks only: no LIST/INFO, bext, ID3 or tag blocks |
+
+> **Note:** The width you set is a maximum. When the source highs are already decorrelated or unstable, the stage lowers it and the CLI prints the reason.
+>
+> **Note:** The washed file is a new render and does not carry the tags of the source. Clean Master does not replace declaring AI-generated content to a distributor that asks for it.
 
 ---
 
 ## Features
 
-- **12-stage processing chain** — 6 audio enhancement + 6 pre-mastering stages, each individually toggleable
+- **14-stage processing chain** — 7 audio enhancement + 7 pre-mastering stages, each individually toggleable
+- **Source analysis** — band limit, stereo correlation per band and high-frequency stability, measured before processing and used to steer the stereo and air stages
 - **Platform presets** — optimized for Suno, Udio, and other AI music platforms
 - **Before/after spectrogram** — visual comparison of the processing effect
-- **Multi-format input** — WAV, FLAC, MP3, OGG (output is always lossless WAV)
+- **Multi-format input** — WAV, FLAC, MP3, OGG; lossless WAV or FLAC output
+- **Clean Master export** — optional audio-only container for delivery
 - **Full pre-mastering chain** — multiband compression, tape saturation, glue compressor, Mid/Side EQ, soft clipper, LUFS normalization
 - **A/B preview** — process a 15-second snippet to compare before/after instantly
 - **LUFS metering** — see measured loudness before and after processing for every track
@@ -181,7 +202,7 @@ CLI: `--preset suno`, `--preset udio`, `--preset generic`, or `--preset light`. 
 ## Requirements
 
 - Python 3.9+
-- [ffmpeg](https://ffmpeg.org/) (for MP3 input support)
+- [ffmpeg](https://ffmpeg.org/) — optional, only as a fallback for MP3 input when libsndfile is older than 1.1
 - Dependencies: `numpy`, `scipy`, `soundfile`, `streamlit`, `pyloudnorm`, `matplotlib`, `pydub`
 
 All Python dependencies are handled automatically by the install scripts.
@@ -208,8 +229,8 @@ TrackAICleaner/
 See the [`docs/`](docs/) folder for detailed documentation:
 
 - [Getting Started](docs/Getting-Started.md)
-- [Audio Enhancement Stages](docs/Audio-Enhancement-Stages.md) — technical details for stages 1-6
-- [Pre-Mastering Stages](docs/Pre-Mastering-Stages.md) — technical details for stages 7-12
+- [Audio Enhancement Stages](docs/Audio-Enhancement-Stages.md) — technical details for stages 1-7
+- [Pre-Mastering Stages](docs/Pre-Mastering-Stages.md) — technical details for stages 8-14
 - [Presets Guide](docs/Presets-Guide.md) — how to choose and customize presets
 - [CLI Reference](docs/CLI-Reference.md) — all flags and examples
 - [Tips & Best Practices](docs/Tips-&-Best-Practices.md) — recommended settings for common scenarios

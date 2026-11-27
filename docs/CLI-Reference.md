@@ -7,7 +7,7 @@ python trackwasher.py <input> <output> [options]
 ```
 
 - **input**: Path to input audio file (WAV, FLAC, MP3, OGG)
-- **output**: Path for output WAV file (always 16-bit PCM)
+- **output**: Path for the output file. The extension picks the format: `.wav` or `.flac` (both 16-bit PCM)
 
 ## Options
 
@@ -22,8 +22,9 @@ python trackwasher.py <input> <output> [options]
 | Flag | Default | Range | Description |
 |---|---|---|---|
 | `--phase` | 0.6 | 0.0 - 1.0 | Stereo depth enrichment |
-| `--stereo` | 1.3 | 1.0 - 2.0 | Stereo width expansion |
+| `--stereo` | 1.3 | 1.0 - 2.0 | Maximum stereo width (the analysis may lower it) |
 | `--hf` | 0.5 | 0.0 - 1.0 | High-frequency refinement |
+| `--air` | 0.5 | 0.0 - 1.0 | Air restoration above the detected band limit |
 | `--harmonic` | 0.25 | 0.0 - 1.0 | Harmonic enrichment |
 | `--jitter` | 0.3 | 0.0 - 1.0 | Timing humanizer |
 | `--noise` | 0.2 | 0.0 - 1.0 | Ambience shaping |
@@ -34,10 +35,21 @@ python trackwasher.py <input> <output> [options]
 |---|---|---|---|
 | `--multiband` | 0.3 | 0.0 - 1.0 | Multiband compressor |
 | `--tape` | 0.25 | 0.0 - 1.0 | Tape saturation |
+| `--drift` | 0.0 | 0.0 - 1.0 | Analog drift: micro pitch instability + soft saturation (off by default) |
 | `--glue` | 0.3 | 0.0 - 1.0 | Glue compressor |
 | `--mseq` | 0.25 | 0.0 - 1.0 | Mid/Side EQ |
 | `--clip` | 0.2 | 0.0 - 1.0 | Soft clipper |
 | `--lufs` | -14.0 | -24 to -8 | Target LUFS level |
+
+### Stages, analysis and export
+
+| Flag | Values | Description |
+|---|---|---|
+| `--disable` | `phase` `stereo` `hf` `air` `harmonic` `jitter` `noise` `multiband` `tape` `drift` `glue` `mseq` `clip` `lufs` | Skip one or more stages |
+| `--analyze` | | Print the source analysis report. Exits afterwards if no output file is given |
+| `--clean-master` | | Write an audio-only container: no LIST/INFO, bext, ID3 or tag blocks. The audio is untouched |
+
+Before processing, the CLI prints what the analysis decided: the width applied and why it was capped, the strength of the high-frequency side steadying, and the air dosage.
 
 ## Examples
 
@@ -49,10 +61,19 @@ python trackwasher.py input.wav output.wav --preset light
 python trackwasher.py input.wav output.wav --phase 0.8 --harmonic 0.4 --tape 0.4 --glue 0.4 --lufs -14
 
 # Pre-mastering only (skip enhancement)
-python trackwasher.py input.wav output.wav --phase 0 --stereo 1.0 --hf 0 --harmonic 0 --jitter 0 --noise 0 --multiband 0.5 --tape 0.3 --glue 0.4 --lufs -14
+python trackwasher.py input.wav output.wav --disable phase stereo hf air harmonic jitter noise --multiband 0.5 --tape 0.3 --glue 0.4 --lufs -14
 
 # Loud master for club use
 python trackwasher.py input.wav output.wav --preset suno --lufs -11 --clip 0.4 --multiband 0.5
+
+# FLAC delivery file with an audio-only container
+python trackwasher.py input.wav master.flac --preset suno --clean-master
+
+# Analog drift on, air restoration off
+python trackwasher.py input.wav output.wav --drift 0.4 --disable air
+
+# Read the source analysis without processing
+python trackwasher.py input.wav --analyze
 
 # MP3 input
 python trackwasher.py track.mp3 track_enhanced.wav --preset generic
