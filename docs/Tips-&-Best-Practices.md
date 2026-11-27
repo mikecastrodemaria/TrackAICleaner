@@ -13,7 +13,7 @@
 For the best sonic improvement, prioritize:
 
 1. **Air Restoration** — gives back the top octave when the source stops at 15-16 kHz; it stays out of the way when the spectrum already reaches 18.5 kHz
-2. **HF Refinement** — polish and clarity; keep it at 0.3 or below on a dark source or one with a band limit
+2. **HF Refinement** — evens out harsh bursts in the top end without dulling it; keep it light (0.3 or below) on a dark source
 3. **Adaptive Stereo** — mono low end, steadier highs, and width where the source allows it
 4. **Timing Humanizer** — adds natural groove and feel
 5. **Harmonic Enrichment** — brings analog warmth

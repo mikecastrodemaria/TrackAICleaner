@@ -10,15 +10,15 @@ Before the chain runs, TrackWasher analyses the source: where the spectrum stops
 
 **Parameter:** `--phase` (0.0 - 1.0, default: 0.6)
 
-**What it does:** Enriches the stereo field by introducing natural phase variation between the left and right channels, creating a more three-dimensional listening experience.
+**What it does:** Opens a small phase offset between the left and right channels in the midrange, for a slightly deeper stereo field. Neither channel changes level at any frequency.
 
 **Technical details:**
-- Applies a 2nd-order Butterworth all-pass filter to the right channel
-- Normalized frequency: 0.02 + intensity * 0.03 (capped at 0.09)
-- Blend factor: intensity * 0.4
-- Left channel remains untouched for stability
+- Each channel goes through its own first-order all-pass filter, with corners placed either side of 1.5 kHz
+- All-pass filters have unity gain everywhere: the tonal balance and the left/right balance are untouched
+- Peak phase offset between channels: 30 degrees x intensity, centred on the midrange and fading towards the low and high ends
+- Folding to mono costs under 0.2 dB
 
-**Recommended range:** 0.4 - 0.8. Below 0.4 is subtle. Above 0.8 may introduce audible phasing.
+**Recommended range:** 0.4 - 0.8. The effect is subtle by design; the width itself comes from stage 2.
 
 ---
 
@@ -44,17 +44,17 @@ Before the chain runs, TrackWasher analyses the source: where the spectrum stops
 
 **Parameter:** `--hf` (0.0 - 1.0, default: 0.5)
 
-**What it does:** Smooths and refines the high-frequency content above 12kHz, cleaning up any harshness for a polished, professional top end.
+**What it does:** Evens out harsh bursts above 12 kHz while keeping the average level of the highs, so the top end gets smoother without getting duller.
 
 **Technical details:**
-- Crossover at 12kHz using 4th-order Butterworth filters
-- High band is smoothed with a ~2ms running average kernel
-- Low band passes through untouched
-- Intensity controls the dry/wet blend of the smoothed high band
+- Complementary split at 12 kHz; the low band passes through untouched
+- The high band is levelled over time: when it jumps above its own recent average (about 250 ms), it is pulled back by 40 % x intensity of the overshoot, 6 dB at most
+- A fixed make-up gain (2 dB at most) restores the overall energy of the band
+- Both channels share one gain curve, so the stereo image does not move
 
 **Dark sources:** the analysis compares the energy of the 6-12 kHz band with the midrange (500 Hz-2 kHz). When the highs sit more than 10 dB under the mids, the source is flagged as dark and the starting value drops to 0.30: on the CLI when `--hf` is not given, in the web UI once you have run **Source analysis**. A value you set yourself is always used as is.
 
-**Recommended range:** 0.3 - 0.7. This is one of the most impactful stages for overall polish. Higher values give a silkier top end, at the cost of some brightness.
+**Recommended range:** 0.3 - 0.7. This is one of the most impactful stages for overall polish. Higher values give a smoother, less spiky top end.
 
 ---
 

@@ -33,9 +33,25 @@ Write-Host "  Using: $PythonExe"
 & $PythonExe --version
 
 # --Create venv --
+# Rebuild it when its interpreter no longer runs (the Python it was
+# built from was removed, or sits on a drive that is gone).
+$VenvOk = $false
+$ExistingPy = Join-Path $VenvDir "Scripts\python.exe"
+if (-not (Test-Path $ExistingPy)) { $ExistingPy = Join-Path $VenvDir "bin\python.exe" }
+if (Test-Path $ExistingPy) {
+    try {
+        & $ExistingPy -c "" | Out-Null
+        $VenvOk = ($LASTEXITCODE -eq 0)
+    } catch {
+        $VenvOk = $false
+    }
+}
 if (-not (Test-Path $VenvDir)) {
     Write-Host "  Creating virtual environment..."
     & $PythonExe -m venv $VenvDir
+} elseif (-not $VenvOk) {
+    Write-Host "  Existing virtual environment is broken. Rebuilding it..."
+    & $PythonExe -m venv --clear $VenvDir
 } else {
     Write-Host "  Virtual environment already exists."
 }

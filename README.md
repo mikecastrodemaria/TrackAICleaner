@@ -19,9 +19,9 @@ AI music platforms like Suno and Udio produce impressive results, but the raw ou
 
 | Stage | What it does | Why it matters |
 |---|---|---|
-| **Stereo Depth** | Enriches the stereo field with natural L/R variation | Gives the mix a more three-dimensional, immersive feel |
+| **Stereo Depth** | Opens a small L/R phase offset in the midrange, level-neutral | Adds depth without touching the tonal or left/right balance |
 | **Adaptive Stereo** | Mono below 120 Hz, steadier high-frequency side, width capped by the analysis | Widens only as far as the source can take, and keeps the mix mono-compatible |
-| **HF Refinement** | Smooths and refines clarity above 12kHz | Cleans up harsh high frequencies for a polished top end |
+| **HF Refinement** | Evens out harsh bursts above 12kHz, average level kept | Smoother top end without losing brightness |
 | **Air Restoration** | Rebuilds harmonics above the detected band limit | Gives back the top octave that many generated tracks are missing |
 | **Harmonic Enrichment** | Adds subtle even harmonics | Brings analog warmth and musical richness |
 | **Timing Humanizer** | Introduces natural micro-timing variations | Gives performances a more human, groovy feel |
@@ -150,7 +150,7 @@ CLI: `--preset suno`, `--preset udio`, `--preset generic`, or `--preset light`. 
 |---|---|---|---|---|
 | Stereo Depth | `--phase` | 0.6 | 0.0 – 1.0 | Richer stereo depth |
 | Stereo Width | `--stereo` | 1.3 | 1.0 – 2.0 | Wider stereo image, up to the cap set by the analysis |
-| HF Refinement | `--hf` | 0.5 | 0.0 – 1.0 | Smoother high frequencies. On a dark source the starting value drops to 0.30 |
+| HF Refinement | `--hf` | 0.5 | 0.0 – 1.0 | Steadier high frequencies. On a dark source the starting value drops to 0.30 |
 | Air Restoration | `--air` | 0.5 | 0.0 – 1.0 | More rebuilt air above the band limit |
 | Harmonic Enrichment | `--harmonic` | 0.25 | 0.0 – 1.0 | More analog warmth |
 | Timing Humanizer | `--jitter` | 0.3 | 0.0 – 1.0 | More natural timing feel |

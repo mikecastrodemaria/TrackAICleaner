@@ -32,11 +32,21 @@ echo   Using: %PYTHON%
 "%PYTHON%" --version
 
 REM ── Create venv ──
+REM Rebuild it when its interpreter no longer runs (the Python it was
+REM built from was removed, or sits on a drive that is gone).
+set "VPY=%~dp0.venv\Scripts\python.exe"
+if not exist "%VPY%" set "VPY=%~dp0.venv\bin\python.exe"
 if not exist "%~dp0.venv" (
     echo   Creating virtual environment...
     "%PYTHON%" -m venv "%~dp0.venv"
 ) else (
-    echo   Virtual environment already exists.
+    "%VPY%" -c "" >nul 2>&1
+    if errorlevel 1 (
+        echo   Existing virtual environment is broken. Rebuilding it...
+        "%PYTHON%" -m venv --clear "%~dp0.venv"
+    ) else (
+        echo   Virtual environment already exists.
+    )
 )
 
 REM ── Find pip in venv ──

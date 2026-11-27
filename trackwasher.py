@@ -16,9 +16,9 @@
 #
 #  PROCESSING CHAIN (14 stages, the source analysis steers stages 2 and 4):
 #    ── Audio Enhancement ──
-#    1.  Phase decorrelation    : enriches stereo depth by adding natural L/R variation
+#    1.  Phase decorrelation    : opens a small L/R phase offset in the midrange, level-neutral
 #    2.  Adaptive stereo        : mono below 120 Hz, steadier HF side, width capped by analysis
-#    3.  HF smoothing           : refines high-frequency clarity above 12kHz
+#    3.  HF smoothing           : evens out harsh bursts above 12kHz, average level kept
 #    4.  Air restoration        : rebuilds harmonics above the detected band limit
 #    5.  Harmonic enrichment    : adds subtle even harmonics for analog warmth
 #    6.  Micro-timing humanizer : introduces natural micro-timing feel
@@ -159,26 +159,31 @@ def load_audio(path: str) -> tuple[np.ndarray, int]:
 #  AUDIO ENHANCEMENT
 # ────────────────────────────────────────────────────────────
 
+def _allpass1(x: np.ndarray, sample_rate: int, corner_hz: float) -> np.ndarray:
+    """First-order all-pass: unity gain at every frequency, -90 degrees at the corner."""
+    k = np.tan(np.pi * corner_hz / sample_rate)
+    c = (k - 1.0) / (k + 1.0)
+    return signal.lfilter([c, 1.0], [1.0, c], x)
+
+
 def phase_decorrelation(audio: np.ndarray, sample_rate: int, intensity: float = 0.6) -> np.ndarray:
-    """Enrich stereo depth by adding natural L/R phase variation (bass-preserving)."""
-    if audio.ndim < 2 or audio.shape[1] < 2:
+    """Enrich stereo depth with a small L/R phase offset, level-neutral.
+
+    Each channel goes through its own all-pass filter, with corners placed either
+    side of 1.5 kHz. Neither channel changes level at any frequency; only their
+    relative phase opens up, by at most 30 degrees at full intensity, around the
+    midrange. Folding to mono costs under 0.2 dB.
+    """
+    if audio.ndim < 2 or audio.shape[1] < 2 or intensity <= 0:
         return audio
 
-    left = audio[:, 0]
-    right = audio[:, 1]
-
-    # Use allpass filter instead of high-pass to shift phase without removing bass
-    freq_norm = min(0.02 + intensity * 0.03, 0.09)
-    b_ap, a_ap = signal.butter(2, freq_norm, btype='low')
-    # Convert lowpass to allpass: allpass = 2*lowpass - original
-    lowpassed = signal.lfilter(b_ap, a_ap, right)
-    phase_shifted = 2.0 * lowpassed - right
-
-    blend = intensity * 0.25  # reduced from 0.4 to be more subtle
-    right_out = right * (1.0 - blend) + phase_shifted * blend
+    max_offset = np.radians(30.0 * min(float(intensity), 1.0))
+    spread = np.tan(np.pi / 4.0 + max_offset / 4.0)     # corner ratio giving that peak offset
+    centre = min(1500.0, sample_rate * 0.2)
 
     result = audio.copy()
-    result[:, 1] = right_out
+    result[:, 0] = _allpass1(audio[:, 0], sample_rate, centre / spread)
+    result[:, 1] = _allpass1(audio[:, 1], sample_rate, centre * spread)
     return result
 
 
@@ -205,41 +210,40 @@ def stereo_widening(audio: np.ndarray, width: float = 1.3) -> np.ndarray:
 
 
 def hf_artifact_smoothing(audio: np.ndarray, sample_rate: int, intensity: float = 0.5) -> np.ndarray:
-    """Refine high-frequency clarity by smoothing harsh spectral artifacts above 12kHz."""
+    """Even out harsh bursts above 12 kHz without lowering the average level of the highs.
+
+    The band above 12 kHz is levelled over time: when it jumps above its own
+    recent average it is pulled back, by 40 % of the overshoot at full intensity.
+    A fixed make-up gain then restores the band's overall energy, so the track
+    keeps its brightness. Both channels share one gain curve.
+    """
     cutoff_hz = 12000
     nyq = sample_rate / 2.0
 
-    if cutoff_hz >= nyq or intensity <= 0:
+    if cutoff_hz >= nyq * 0.95 or intensity <= 0 or audio.shape[0] < 4096:
         return audio
 
-    result = audio.copy()
-    freq_norm = cutoff_hz / nyq
+    x = np.asarray(audio, dtype=np.float64)
+    chans = x if x.ndim > 1 else x[:, None]
 
-    # Use single lowpass and derive HF by subtraction (complementary, phase-coherent)
-    b_low, a_low = signal.butter(2, freq_norm, btype='low')
+    # Single lowpass, HF derived by subtraction (complementary, phase-coherent)
+    b_low, a_low = signal.butter(2, cutoff_hz / nyq, btype='low')
+    low = signal.lfilter(b_low, a_low, chans, axis=0)
+    high = chans - low
+    level = _rms(high)
+    if level < 1e-7:
+        return audio
 
-    n_channels = result.shape[1] if audio.ndim > 1 else 1
-    for ch in range(n_channels):
-        chan = result[:, ch] if audio.ndim > 1 else result
+    linked = np.sqrt(np.mean(np.square(high), axis=1))
+    fast = _smooth_envelope(linked, sample_rate, 150.0)     # follows individual bursts
+    slow = _smooth_envelope(linked, sample_rate, 4.0)       # the band's recent average
+    gain = np.minimum(1.0, slow / (fast + 1e-9)) ** (0.4 * min(float(intensity), 1.0))
+    gain = np.maximum(gain, 10.0 ** (-6.0 / 20.0))
 
-        low_part = signal.lfilter(b_low, a_low, chan)
-        high_part = chan - low_part  # complementary: no phase mismatch
-
-        # Gentle smoothing on HF only
-        kernel_size = max(3, int(sample_rate * 0.001))
-        kernel = np.ones(kernel_size) / kernel_size
-        high_smoothed = np.convolve(high_part, kernel, mode='same')
-
-        # Blend smoothed HF back (attenuate harshness, don't boost)
-        blended_high = high_part * (1.0 - intensity * 0.5) + high_smoothed * (intensity * 0.5)
-        out = low_part + blended_high
-
-        if audio.ndim > 1:
-            result[:, ch] = out
-        else:
-            result = out
-
-    return result
+    tamed = high * gain[:, None]
+    makeup = min(level / max(_rms(tamed), 1e-12), 10.0 ** (2.0 / 20.0))
+    out = low + tamed * makeup
+    return _peak_guard(out if x.ndim > 1 else out[:, 0], audio.dtype)
 
 
 def harmonic_enrichment(audio: np.ndarray, intensity: float = 0.25) -> np.ndarray:
@@ -465,7 +469,7 @@ def multiband_compressor(audio: np.ndarray, sample_rate: int, intensity: float =
     return result
 
 
-def tape_saturation(audio: np.ndarray, intensity: float = 0.25) -> np.ndarray:
+def tape_saturation(audio: np.ndarray, intensity: float = 0.25, sample_rate: int = 48000) -> np.ndarray:
     """Emulate analog tape: asymmetric soft saturation + subtle HF rolloff + compression."""
     if intensity <= 0:
         return audio
@@ -484,7 +488,7 @@ def tape_saturation(audio: np.ndarray, intensity: float = 0.25) -> np.ndarray:
     result = audio * (1.0 - blend) + saturated * blend
 
     # Subtle HF rolloff (tape naturally rolls off highs)
-    nyq = 48000.0 / 2.0  # approximate
+    nyq = sample_rate / 2.0
     rolloff_freq = min(0.9, 15000.0 / nyq)
     if rolloff_freq < 0.95:
         b_roll, a_roll = signal.butter(1, rolloff_freq, btype='low')
@@ -1010,7 +1014,7 @@ def _build_findings(r: dict) -> list:
     balance = r.get("hf_balance_db")
     if dark_profile(r):
         out.append(("check", f"Dark profile: 6-12 kHz sits {abs(balance):.1f} dB under the midrange. "
-                             f"Smoothing the highs further will dull the track."))
+                             f"Keep the HF refinement light."))
 
     corr = r.get("correlation")
     if corr is not None:
@@ -1705,7 +1709,7 @@ def wash_track(
         ("noise",     "Ambience shaping",     lambda a: spectral_noise_shaping(a, sr, intensity=noise_intensity)),
         # Pre-mastering
         ("multiband", "Multiband compressor", lambda a: multiband_compressor(a, sr, intensity=multiband_intensity)),
-        ("tape",      "Tape saturation",      lambda a: tape_saturation(a, intensity=tape_intensity)),
+        ("tape",      "Tape saturation",      lambda a: tape_saturation(a, intensity=tape_intensity, sample_rate=sr)),
         ("drift",     "Analog drift",         lambda a: analog_drift(a, sr, intensity=drift_intensity)),
         ("glue",      "Glue compressor",      lambda a: glue_compressor(a, sr, intensity=glue_intensity)),
         ("mseq",      "Mid/Side EQ",          lambda a: midside_eq(a, sr, intensity=mseq_intensity)),
@@ -1958,7 +1962,7 @@ def launch_streamlit():
         c1, c2 = st.columns([0.07, 0.93])
         en_phase = c1.checkbox("On", value=True, label_visibility="collapsed", key="en_phase", help="Enable/disable this stage")
         phase_i = c2.slider("Stereo Depth", 0.0, 1.0, preset_vals["phase"], 0.05,
-                            help="Enriches stereo depth with natural L/R variation.", disabled=not en_phase)
+                            help="Opens a small L/R phase offset in the midrange. Neither channel changes level.", disabled=not en_phase)
 
         c1, c2 = st.columns([0.07, 0.93])
         en_stereo = c1.checkbox("On", value=True, label_visibility="collapsed", key="en_stereo", help="Enable/disable this stage")
@@ -1974,7 +1978,7 @@ def launch_streamlit():
         _hf_dark = bool(uploaded_files) and bool(_rep) and _rep.get("_name") == uploaded_files[0].name \
             and plan_hf(_rep, preset_vals["hf"]) < preset_vals["hf"]
         hf_i = c2.slider("HF Refinement", 0.0, 1.0, plan_hf(_rep, preset_vals["hf"]) if _hf_dark else preset_vals["hf"], 0.05,
-                          help="Smooths and refines high-frequency clarity above 12kHz. After a source analysis, "
+                          help="Evens out harsh bursts above 12kHz while keeping the average level of the highs. After a source analysis, "
                                "a dark source lowers the starting value to 0.30.", disabled=not en_hf)
         if _hf_dark:
             c2.caption(f"Starting value lowered from {preset_vals['hf']:.2f} to {HF_DARK_INTENSITY:.2f}: "
@@ -2274,9 +2278,9 @@ def launch_streamlit():
 
         steps_info = [
             ("Audio Enhancement", [
-                ("1. Stereo Depth", "Enriches stereo field with natural L/R variation."),
+                ("1. Stereo Depth", "Small L/R phase offset in the midrange, level-neutral."),
                 ("2. Adaptive Stereo", "Mono below 120 Hz, steadier HF side, width capped by the analysis."),
-                ("3. HF Refinement", "Smooths and refines high-frequency clarity."),
+                ("3. HF Refinement", "Evens out harsh bursts above 12 kHz, brightness kept."),
                 ("4. Air Restoration", "Rebuilds harmonics above the detected band limit."),
                 ("5. Harmonic Enrichment", "Adds warm analog-style harmonics."),
                 ("6. Timing Humanizer", "Introduces natural micro-timing feel."),

@@ -20,6 +20,8 @@ cd TrackAICleaner
 
 The install scripts create a `.venv` virtual environment and install all Python dependencies automatically.
 
+The start scripts check that this environment still works before launching. If it is missing or broken (for example the Python it was built from was removed, or lived on a drive that is no longer connected), they run the install script again and rebuild it.
+
 ## Running the Web UI
 
 After install, run the start script. It opens `http://localhost:8501` in your browser.
