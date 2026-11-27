@@ -7,7 +7,7 @@ AI music platforms like Suno and Udio produce impressive results, but the raw ou
 [![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://trackaicleaner.streamlit.app)
 [![Try it online](https://img.shields.io/badge/Try%20it%20online-trackaicleaner.streamlit.app-FF4B4B?logo=streamlit&logoColor=white)](https://trackaicleaner.streamlit.app)
 
-![Version](https://img.shields.io/badge/Version-3.7-purple)
+![Version](https://img.shields.io/badge/Version-3.8-purple)
 ![Python](https://img.shields.io/badge/Python-3.9%2B-blue)
 ![License](https://img.shields.io/badge/License-CC%20BY--NC%204.0-green)
 
@@ -174,6 +174,8 @@ CLI: `--preset suno`, `--preset udio`, `--preset generic`, or `--preset light`. 
 |---|---|---|---|
 | Output format | extension of the output file (`.wav` or `.flac`) | WAV | Both are written at 16-bit, at the source sample rate |
 | Clean Master | `--clean-master` | off | Rewrites the file with its audio chunks only: no LIST/INFO, bext, ID3 or tag blocks |
+| Silence at both ends | `--silence SECONDS` (0 to disable) | 3 s | Makes sure the file starts and ends with that much silence. Silence already there counts, nothing is trimmed |
+| Filename suffix | web UI only (the CLI takes the output path) | `_washed` | Added to each exported name; leave empty to keep the original name |
 | Processing report | `--no-report` to skip | on | Writes `<output>_report.md` and `<output>_report.png` next to the output |
 
 > **Note:** The width you set is a maximum. When the source highs are already decorrelated or unstable, the stage lowers it and the CLI prints the reason.

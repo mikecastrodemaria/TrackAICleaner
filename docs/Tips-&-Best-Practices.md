@@ -94,6 +94,10 @@ TrackWasher works at the input file's native sample rate. No resampling is perfo
 
 Output is 16-bit PCM, as WAV or as FLAC when the output file ends in `.flac`. If you need 24-bit or 32-bit float output, you can modify the `subtype` parameter in the `sf.write()` call in the source code.
 
+**Silence at both ends** is on by default: the exported file starts and ends with 3 seconds of silence. Silence already in the file counts, so only the missing part is added and nothing is ever trimmed. Change the duration or switch it off under Advanced settings, or with `--silence SECONDS` (`--silence 0` to disable). Check your distributor's delivery specification for the value it expects. The 15-second preview is not padded.
+
+**Filename suffix** (web UI): `_washed` by default. Type your own (for example ` - Master`) or leave it empty to keep the original name. The report files follow the same name.
+
 **Clean Master** (`--clean-master`, or the checkbox under Advanced settings) rewrites the exported file with its audio chunks only: `fmt`/`data` for WAV, STREAMINFO/SEEKTABLE for FLAC. The audio is copied byte for byte.
 
 The washed file is a new render and does not carry the tags of the source file. If your distributor asks whether a release contains AI-generated content, declare it there: a clean container does not answer that question for you.

@@ -1,6 +1,6 @@
 # ============================================================
 #  trackwasher.py  —  Pre-mastering & audio enhancement for AI-generated music
-#  Version 3.7
+#  Version 3.8
 #
 #  INSTALL:
 #    pip install numpy scipy soundfile streamlit pyloudnorm matplotlib pydub
@@ -35,7 +35,8 @@
 #
 #  EXPORT:
 #    Output format follows the extension (.wav or .flac). --clean-master rewrites
-#    the container with audio chunks only.
+#    the container with audio chunks only. --silence sets the silence ensured
+#    before and after the music (3 s by default, 0 to leave the file as it is).
 #    Every run writes <output>_report.md and .png: source analysis, what each stage
 #    did, before/after measurements and spectrum (--no-report to skip).
 # ============================================================
@@ -48,7 +49,7 @@ import sys
 import os
 import tempfile
 
-__version__ = "3.7"
+__version__ = "3.8"
 
 
 # ────────────────────────────────────────────────────────────
@@ -1200,6 +1201,9 @@ DRIFT_MAX_PITCH_DEV = 0.0018    # 0.18 % at full intensity, cassette-deck territ
 DRIFT_CHANNEL_LAG_S = 0.0028    # right channel follows the same drift 2.8 ms later:
                                 # the channels part by at most 5 microseconds
 DC_BLOCK_HZ = 10.0
+DEFAULT_SILENCE_S = 3.0         # silence ensured before and after the music at export
+SILENCE_THRESHOLD_DB = -70.0    # anything under this counts as silence already there
+DEFAULT_SUFFIX = "_washed"
 HF_DARK_BALANCE_DB = -10.0      # 6-12 kHz this far under 500 Hz-2 kHz reads as a dark source
 HF_DARK_INTENSITY = 0.30        # HF refinement starting point for a dark source
 
@@ -1418,6 +1422,36 @@ def dark_profile(report: dict | None) -> bool:
 def plan_hf(report: dict | None, intensity: float) -> float:
     """HF refinement starting point: no more than 0.30 on a source that is already dark."""
     return min(intensity, HF_DARK_INTENSITY) if dark_profile(report) else intensity
+
+
+def ensure_silence(audio: np.ndarray, sample_rate: int, seconds: float) -> tuple[np.ndarray, float, float]:
+    """Make sure the music is preceded and followed by `seconds` of silence.
+
+    Silence already present at either end counts: only what is missing is
+    added, so a file that already has its 3 s comes back unchanged. Nothing is
+    ever trimmed. Returns (audio, seconds added before, seconds added after).
+    """
+    if seconds <= 0 or audio.shape[0] == 0:
+        return audio, 0.0, 0.0
+    level = np.max(np.abs(audio), axis=1) if audio.ndim > 1 else np.abs(audio)
+    loud = np.flatnonzero(level > 10.0 ** (SILENCE_THRESHOLD_DB / 20.0))
+    if loud.size == 0:
+        return audio, 0.0, 0.0      # nothing but silence: leave it alone
+    want = int(round(seconds * sample_rate))
+    head = max(0, want - int(loud[0]))
+    tail = max(0, want - (audio.shape[0] - 1 - int(loud[-1])))
+    if head == 0 and tail == 0:
+        return audio, 0.0, 0.0
+    shape_head = (head,) + audio.shape[1:]
+    shape_tail = (tail,) + audio.shape[1:]
+    padded = np.concatenate([np.zeros(shape_head, audio.dtype), audio, np.zeros(shape_tail, audio.dtype)])
+    return padded, head / sample_rate, tail / sample_rate
+
+
+def clean_suffix(suffix: str | None) -> str:
+    """Filename suffix as typed by the user, minus anything a filename cannot hold."""
+    cleaned = "".join(c for c in (suffix or "") if c not in '\\/:*?"<>|' and c >= " ")
+    return cleaned[:60].rstrip()      # a leading space is the user's choice ("Track - Master")
 
 
 def remove_dc(audio: np.ndarray, sample_rate: int) -> np.ndarray:
@@ -1730,6 +1764,7 @@ def format_wash_report(ctx: dict) -> str:
         if key == "lufs":
             md.append(f"| | DC blocker | {ctx['dc_note']} |")
         md.append(f"| {i + 1} | {STAGE_NAMES[key]} | {ctx['stage_notes'][key]} |")
+    md.append(f"| | Silence at both ends | {ctx['silence_note']} |")
 
     if out:
         def band(report, name, field):
@@ -1806,6 +1841,7 @@ def wash_track(
     hf_auto: bool = False,
     report_path: str | None = None,
     source_name: str | None = None,
+    silence_seconds: float = 0.0,
 ) -> str | tuple[str, np.ndarray, np.ndarray, int, float, float]:
     """Run the chain and write output_path (.wav or .flac, 16-bit).
 
@@ -1815,6 +1851,8 @@ def wash_track(
     With clean_master the written file keeps its audio chunks only.
     With report_path (a .md file), a Markdown report of the run is written there,
     with a .png figure of the same name next to it.
+    With silence_seconds, the written file starts and ends with at least that
+    much silence (not applied to a max_seconds preview).
     """
 
     if not os.path.exists(input_path):
@@ -1916,7 +1954,19 @@ def wash_track(
     # Measure LUFS after processing
     lufs_after = meter.integrated_loudness(audio)
 
-    sf.write(output_path, audio, sr, subtype='PCM_16')
+    # Silence goes on last: measurements above and in the report describe the music itself.
+    final, added_head, added_tail = audio, 0.0, 0.0
+    if silence_seconds > 0 and max_seconds is None:
+        final, added_head, added_tail = ensure_silence(audio, sr, silence_seconds)
+    if silence_seconds <= 0 or max_seconds is not None:
+        silence_note = "off"
+    elif added_head or added_tail:
+        silence_note = (f"{silence_seconds:.1f} s ensured: {added_head:.2f} s added before, "
+                        f"{added_tail:.2f} s added after")
+    else:
+        silence_note = f"{silence_seconds:.1f} s ensured: already there, nothing added"
+
+    sf.write(output_path, final, sr, subtype='PCM_16')
     removed = clean_master_file(output_path) if clean_master else None
 
     if report_path:
@@ -1981,7 +2031,8 @@ def wash_track(
             "output_name": os.path.basename(output_path),
             "output_format": f"{info.format} {info.subtype}",
             "sample_rate": sr,
-            "duration_s": len(audio) / sr,
+            "duration_s": len(final) / sr,
+            "silence_note": silence_note,
             "source_analysis": analysis,
             "output_analysis": output_analysis,
             "source_chunks": list_container_chunks(input_path),
@@ -2002,12 +2053,14 @@ def wash_track(
         lufs_b = f"{lufs_before:.1f}" if not np.isinf(lufs_before) else "N/A"
         lufs_a = f"{lufs_after:.1f}" if not np.isinf(lufs_after) else "N/A"
         print(f"  LUFS     : {lufs_b} -> {lufs_a}")
+        if silence_note != "off":
+            print(f"  Silence  : {silence_note}")
         if report_path:
             print(f"  Report   : {report_path}")
         print(f"\n  Done -> {output_path}\n")
 
     if return_before_after:
-        return output_path, audio_before, audio, sr, lufs_before, lufs_after
+        return output_path, audio_before, final, sr, lufs_before, lufs_after
     return output_path
 
 
@@ -2036,6 +2089,8 @@ def wash_track_bytes(
     analysis: dict | None = None,
     hf_auto: bool = False,
     with_report: bool = False,
+    silence_seconds: float = 0.0,
+    suffix: str = DEFAULT_SUFFIX,
 ) -> tuple:
     """Process from bytes, return (output_bytes, sr, duration, audio_before, audio_after, lufs_before, lufs_after).
 
@@ -2079,6 +2134,7 @@ def wash_track_bytes(
             hf_auto=hf_auto,
             report_path=tmp_report_path if with_report else None,
             source_name=filename,
+            silence_seconds=silence_seconds,
         )
         _, audio_before, audio_after, sr, lufs_before, lufs_after = result
         duration = len(audio_after) / sr
@@ -2090,7 +2146,7 @@ def wash_track_bytes(
             with open(tmp_report_path, "r", encoding="utf-8") as f:
                 report_text = f.read()
             # The temp names mean nothing to the reader: show the names the files will carry.
-            stem = os.path.splitext(filename)[0] + "_washed"
+            stem = os.path.splitext(filename)[0] + clean_suffix(suffix)
             report_text = report_text.replace(os.path.basename(tmp_out_path), stem + "." + ("flac" if out_format == "flac" else "wav"))
             report_text = report_text.replace(os.path.basename(tmp_figure_path), stem + "_report.png")
             figure = None
@@ -2339,6 +2395,19 @@ def launch_streamlit():
             st.markdown('<p class="section-label">Export</p>', unsafe_allow_html=True)
             out_format = st.selectbox("Output format", ["WAV", "FLAC"], index=0, key="out_format",
                                       help="Both are written at 16-bit, at the source sample rate.").lower()
+            sil1, sil2 = st.columns([0.62, 0.38], vertical_alignment="bottom")
+            add_silence = sil1.checkbox(
+                "Silence before and after the music", value=True, key="add_silence",
+                help="Makes sure the exported file starts and ends with this much silence. Silence already "
+                     "in the file counts: only what is missing is added, nothing is trimmed. "
+                     "Not applied to the 15 s preview.")
+            silence_s = sil2.number_input("Seconds", min_value=0.5, max_value=10.0, value=DEFAULT_SILENCE_S,
+                                          step=0.5, key="silence_s", disabled=not add_silence)
+            name_suffix = clean_suffix(st.text_input(
+                "Filename suffix", value=DEFAULT_SUFFIX, key="name_suffix", max_chars=60,
+                help="Added to the name of each exported file, before the extension. "
+                     "Leave empty to keep the original name."))
+            st.caption(f"Example: My Track.wav becomes My Track{name_suffix}.{out_format}")
             clean_master = st.checkbox(
                 "Clean Master (audio-only container)", value=False, key="clean_master",
                 help="Rewrites the exported file with its audio chunks only: no LIST/INFO, bext, ID3 or "
@@ -2394,6 +2463,7 @@ def launch_streamlit():
         clip_intensity=clip_i, target_lufs=lufs_target,
         enabled_stages=enabled_stages,
         clean_master=clean_master, out_format=out_format, hf_auto=hf_auto,
+        silence_seconds=silence_s if add_silence else 0.0, suffix=name_suffix,
     )
     out_mime = "audio/flac" if out_format == "flac" else "audio/wav"
 
@@ -2485,7 +2555,7 @@ def launch_streamlit():
                         progress_callback=on_progress, with_report=True, **_proc_kwargs,
                     )
 
-                    out_name = os.path.splitext(uf.name)[0] + "_washed." + out_format
+                    out_name = os.path.splitext(uf.name)[0] + name_suffix + "." + out_format
                     tmp = tempfile.NamedTemporaryFile(suffix="." + out_format, delete=False)
                     tmp.write(out_bytes)
                     tmp.close()
@@ -2657,6 +2727,9 @@ elif __name__ == "__main__":
                              "(or analyse then process if an output file is given)")
     parser.add_argument("--disable", nargs="+", default=[], choices=STAGE_KEYS,
                         help="Disable specific processing stages")
+    parser.add_argument("--silence", type=float, default=DEFAULT_SILENCE_S, metavar="SECONDS",
+                        help=f"Silence ensured before and after the music (default {DEFAULT_SILENCE_S:g}, 0 to disable). "
+                             "Silence already in the file counts")
     parser.add_argument("--no-report", action="store_true",
                         help="Do not write the <output>_report.md / .png processing report")
     parser.add_argument("--clean-master", action="store_true",
@@ -2720,6 +2793,7 @@ elif __name__ == "__main__":
             enabled_stages=cli_enabled,
             clean_master=args.clean_master,
             hf_auto=args.hf is None,
+            silence_seconds=max(0.0, args.silence),
             report_path=None if args.no_report else os.path.splitext(args.output)[0] + "_report.md",
             analysis=_rep if _rep is not None and _rep["channels"] >= 2 else None,
         )
