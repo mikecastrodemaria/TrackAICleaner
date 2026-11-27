@@ -119,7 +119,13 @@ def load_audio(path: str) -> tuple[np.ndarray, int]:
     ext = os.path.splitext(path)[1].lower()
 
     if ext == ".mp3":
-        from pydub import AudioSegment
+        # libsndfile >= 1.1 decodes MP3 natively, so no ffmpeg is required.
+        try:
+            audio, sr = sf.read(path, dtype='float32')
+            return audio, sr
+        except Exception:
+            pass
+        from pydub import AudioSegment  # fallback, needs ffmpeg on the host
         seg = AudioSegment.from_mp3(path)
         sr = seg.frame_rate
         samples = np.array(seg.get_array_of_samples(), dtype=np.float32)
@@ -679,6 +685,458 @@ def make_spectrogram_figure(audio_before: np.ndarray, audio_after: np.ndarray, s
 
 
 # ────────────────────────────────────────────────────────────
+#  SOURCE ANALYSIS  (what an AI-generated file reveals)
+# ────────────────────────────────────────────────────────────
+
+ANALYSIS_BANDS = [
+    ("20-120 Hz", 20.0, 120.0),
+    ("120-500 Hz", 120.0, 500.0),
+    ("500 Hz-2 kHz", 500.0, 2000.0),
+    ("2-6 kHz", 2000.0, 6000.0),
+    ("6-12 kHz", 6000.0, 12000.0),
+    ("12 kHz+", 12000.0, None),
+]
+
+
+def _as_mono(audio: np.ndarray) -> np.ndarray:
+    return audio if audio.ndim == 1 else np.mean(audio, axis=1)
+
+
+def _rms(x: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(np.square(x, dtype=np.float64)))) if x.size else 0.0
+
+
+def _db(x: float, floor: float = 1e-12) -> float:
+    return 20.0 * np.log10(max(float(x), floor))
+
+
+def _corr(a: np.ndarray, b: np.ndarray) -> float:
+    if a.size < 2 or np.std(a) < 1e-12 or np.std(b) < 1e-12:
+        return 0.0
+    return float(np.clip(np.corrcoef(a, b)[0, 1], -1.0, 1.0))
+
+
+def _band_filter(x: np.ndarray, sr: int, low, high) -> np.ndarray:
+    nyq = sr / 2.0
+    hi = min(high, nyq * 0.97) if high else nyq * 0.97
+    lo = max(low, 10.0)
+    if lo >= hi:
+        return np.zeros_like(x)
+    sos = signal.butter(4, [lo / nyq, hi / nyq], btype="bandpass", output="sos")
+    return signal.sosfiltfilt(sos, x)
+
+
+def detect_band_limit(mono: np.ndarray, sr: int) -> dict:
+    """Locate the frequency where the spectrum collapses and measure how abrupt it is.
+
+    Looks for the steepest discontinuity rather than a fixed threshold: a generated
+    file often keeps a noise floor above the wall, which hides it from a simple
+    level test.
+    """
+    out = {"cutoff_hz": None, "drop_db": 0.0, "brickwall": False, "freqs": None, "spectrum_db": None}
+    nperseg = int(min(16384, len(mono)))
+    if nperseg < 2048:
+        return out
+    f, pxx = signal.welch(mono, fs=sr, nperseg=nperseg, noverlap=nperseg // 2)
+    db = 10.0 * np.log10(pxx + 1e-20)
+    ref_mask = (f >= 1000) & (f <= 6000)
+    if not np.any(ref_mask):
+        return out
+    ref = float(np.median(db[ref_mask]))
+    nyq = sr / 2.0
+    out["freqs"], out["spectrum_db"], out["reference_db"] = f, db, ref
+
+    df = float(f[1] - f[0]) if len(f) > 1 else 0.0
+    if df <= 0:
+        return out
+
+    span = 2000.0
+    best_drop, best_f, best_above = 0.0, None, None
+    for fi in np.arange(8000.0, max(8000.0, nyq - 1000.0), 100.0):
+        i0, i1, i2 = int((fi - span) / df), int(fi / df), int((fi + span) / df)
+        i0, i2 = max(i0, 1), min(i2, len(f))
+        if i1 - i0 < 3 or i2 - i1 < 3:
+            continue
+        lvl_below = float(np.median(db[i0:i1]))
+        lvl_above = float(np.median(db[i1:i2]))
+        drop = lvl_below - lvl_above
+        if drop > best_drop:
+            best_drop, best_f, best_above = drop, float(fi), lvl_above
+
+    if best_f is not None and best_drop >= 15.0 and best_above <= ref - 30.0 and best_f <= nyq * 0.95:
+        out.update({"cutoff_hz": best_f, "drop_db": float(best_drop), "brickwall": True})
+        return out
+
+    alive = f[(f >= 1000) & (db > ref - 60.0)]
+    out["cutoff_hz"] = float(alive.max()) if alive.size else None
+    out["drop_db"] = float(best_drop)
+    return out
+
+
+def _true_peak_db(audio: np.ndarray, sr: int) -> float:
+    """Inter-sample peak estimate via 4x oversampling."""
+    try:
+        up = signal.resample_poly(audio, 4, 1, axis=0)
+        return _db(float(np.max(np.abs(up))))
+    except Exception:
+        return _db(float(np.max(np.abs(audio))) if audio.size else 0.0)
+
+
+def _clipped_runs(audio: np.ndarray, threshold: float = 0.9995, min_run: int = 3) -> int:
+    """Count runs of consecutive samples pinned at full scale."""
+    flat = np.any(np.abs(audio) >= threshold, axis=1) if audio.ndim > 1 else np.abs(audio) >= threshold
+    if not np.any(flat):
+        return 0
+    idx = np.flatnonzero(np.diff(np.concatenate(([0], flat.view(np.int8), [0]))))
+    starts, ends = idx[0::2], idx[1::2]
+    return int(np.sum((ends - starts) >= min_run))
+
+
+def _hf_phase_instability(left: np.ndarray, right: np.ndarray, sr: int) -> float:
+    """Spread of L/R correlation over time in the 10-18 kHz band.
+
+    A steady stereo image gives a near-constant correlation. Phaser-like
+    modulation in the highs makes it swing, which is what this measures.
+    """
+    nyq = sr / 2.0
+    if nyq <= 11000:
+        return 0.0
+    lb = _band_filter(left, sr, 10000.0, min(18000.0, nyq * 0.95))
+    rb = _band_filter(right, sr, 10000.0, min(18000.0, nyq * 0.95))
+    win = int(0.1 * sr)
+    if win < 256 or lb.size < win * 8:
+        return 0.0
+    n = (lb.size // win) * win
+    lw = lb[:n].reshape(-1, win)
+    rw = rb[:n].reshape(-1, win)
+    energy = np.sqrt(np.mean(lw ** 2, axis=1) + np.mean(rw ** 2, axis=1))
+    keep = energy > (np.median(energy) * 0.25)
+    if np.count_nonzero(keep) < 8:
+        return 0.0
+    corrs = [_corr(a, b) for a, b in zip(lw[keep], rw[keep])]
+    return float(np.std(corrs))
+
+
+def read_container_metadata(data: bytes) -> dict:
+    """Read tags without extra dependencies: WAV LIST/INFO chunks and MP3 ID3v2 text frames."""
+    tags = {}
+    try:
+        if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+            pos, end = 12, min(len(data), 8 * 1024 * 1024)
+            while pos + 8 <= end:
+                cid = data[pos:pos + 4]
+                size = int.from_bytes(data[pos + 4:pos + 8], "little")
+                body = data[pos + 8:pos + 8 + size]
+                if cid == b"LIST" and body[:4] == b"INFO":
+                    p = 4
+                    while p + 8 <= len(body):
+                        k = body[p:p + 4].decode("latin-1", "ignore")
+                        n = int.from_bytes(body[p + 4:p + 8], "little")
+                        v = body[p + 8:p + 8 + n].split(b"\x00")[0].decode("utf-8", "ignore")
+                        if v:
+                            tags[k.strip()] = v
+                        p += 8 + n + (n % 2)
+                elif cid == b"id3 ":
+                    tags.update(_read_id3(body))
+                pos += 8 + size + (size % 2)
+        elif data[:3] == b"ID3":
+            tags.update(_read_id3(data))
+    except Exception:
+        pass
+    return tags
+
+
+def _read_id3(data: bytes) -> dict:
+    tags = {}
+    try:
+        if data[:3] != b"ID3":
+            return tags
+        size = 0
+        for b in data[6:10]:
+            size = (size << 7) | (b & 0x7F)
+        pos, end = 10, min(10 + size, len(data))
+        while pos + 10 <= end:
+            fid = data[pos:pos + 4].decode("latin-1", "ignore")
+            if not fid.strip("\x00"):
+                break
+            fsize = int.from_bytes(data[pos + 4:pos + 8], "big")
+            body = data[pos + 10:pos + 10 + fsize]
+            if fid.startswith("T") and body:
+                tags[fid] = body[1:].split(b"\x00")[0].decode("utf-8", "ignore")
+            elif fid == "COMM" and len(body) > 4:
+                tags["COMM"] = body[4:].split(b"\x00")[-1].decode("utf-8", "ignore")
+            pos += 10 + fsize
+    except Exception:
+        pass
+    return tags
+
+
+def analyze_source(audio: np.ndarray, sr: int, max_seconds: float = 90.0) -> dict:
+    """Measure the tell-tale traits of a generated track. Returns a report dict."""
+    a = np.asarray(audio, dtype=np.float64)
+    if a.ndim == 1:
+        a = a[:, None]
+    total = a.shape[0]
+    max_n = int(max_seconds * sr)
+    if total > max_n:
+        start = (total - max_n) // 2
+        a = a[start:start + max_n]
+    mono = _as_mono(a)
+
+    report = {
+        "sample_rate": int(sr),
+        "channels": int(a.shape[1]),
+        "duration_s": float(total / sr),
+        "analysed_s": float(a.shape[0] / sr),
+    }
+
+    bl = detect_band_limit(mono, sr)
+    report["_freqs"] = bl.pop("freqs", None)
+    report["_spectrum_db"] = bl.pop("spectrum_db", None)
+    report["band_limit"] = bl
+
+    peak = float(np.max(np.abs(a))) if a.size else 0.0
+    report["peak_dbfs"] = _db(peak)
+    report["true_peak_dbtp"] = _true_peak_db(a, sr)
+    report["rms_dbfs"] = _db(_rms(mono))
+    report["crest_db"] = report["peak_dbfs"] - report["rms_dbfs"]
+    report["dc_offset"] = float(np.mean(mono))
+    report["clipped_runs"] = _clipped_runs(a)
+
+    try:
+        import pyloudnorm as pyln
+        meter = pyln.Meter(sr)
+        report["lufs"] = float(meter.integrated_loudness(a if a.shape[1] > 1 else mono))
+    except Exception:
+        report["lufs"] = None
+
+    bands = []
+    if a.shape[1] >= 2:
+        left, right = a[:, 0], a[:, 1]
+        mid, side = (left + right) / 2.0, (left - right) / 2.0
+        report["correlation"] = _corr(left, right)
+        report["side_mid_db"] = _db(_rms(side)) - _db(_rms(mid))
+        stereo_rms = float(np.sqrt((_rms(left) ** 2 + _rms(right) ** 2) / 2.0))
+        report["mono_loss_db"] = _db(_rms(mid)) - _db(stereo_rms)
+        report["hf_phase_instability"] = _hf_phase_instability(left, right, sr)
+        for name, lo, hi in ANALYSIS_BANDS:
+            lb, rb = _band_filter(left, sr, lo, hi), _band_filter(right, sr, lo, hi)
+            mb, sb = (lb + rb) / 2.0, (lb - rb) / 2.0
+            bands.append({
+                "name": name,
+                "corr": _corr(lb, rb),
+                "side_mid_db": _db(_rms(sb)) - _db(_rms(mb)),
+            })
+    else:
+        report["correlation"] = None
+        report["side_mid_db"] = None
+        report["mono_loss_db"] = 0.0
+        report["hf_phase_instability"] = 0.0
+    report["bands"] = bands
+
+    report["findings"] = _build_findings(report)
+    report["suggestions"] = _build_suggestions(report)
+    return report
+
+
+def _build_findings(r: dict) -> list:
+    """Return [(level, text)] with level in 'ok' | 'check' | 'issue'. No drama."""
+    out = []
+    bl = r.get("band_limit", {})
+    cut, nyq = bl.get("cutoff_hz"), r["sample_rate"] / 2.0
+    if cut:
+        khz = cut / 1000.0
+        if bl.get("brickwall") and cut < 17000:
+            out.append(("issue", f"Content stops dead at {khz:.1f} kHz ({bl['drop_db']:.0f} dB drop). "
+                                 f"Typical of a model trained on compressed audio. Smoothing cannot "
+                                 f"restore what is not there: only band extension will."))
+        elif bl.get("brickwall"):
+            out.append(("check", f"Band limit at {khz:.1f} kHz ({bl['drop_db']:.0f} dB drop). "
+                                 f"Mild, but the air above it is missing."))
+        else:
+            out.append(("ok", f"Spectrum runs up to {khz:.1f} kHz, no artificial wall "
+                              f"(Nyquist is {nyq/1000:.1f} kHz)."))
+
+    corr = r.get("correlation")
+    if corr is not None:
+        if corr < 0.0:
+            out.append(("issue", f"Overall L/R correlation is {corr:+.2f}. The channels fight each "
+                                 f"other and the mix will partly cancel in mono."))
+        elif corr < 0.3:
+            out.append(("check", f"Overall L/R correlation is {corr:+.2f}. Very wide image, "
+                                 f"widening it further is risky."))
+        elif corr < 0.5:
+            out.append(("check", f"Overall L/R correlation is {corr:+.2f}. Wide image, widen with care."))
+        else:
+            out.append(("ok", f"Overall L/R correlation is {corr:+.2f}, a solid stereo image."))
+
+    highs = [b for b in r.get("bands", []) if b["name"] in ("6-12 kHz", "12 kHz+")]
+    if highs:
+        hf_corr = min(b["corr"] for b in highs)
+        hf_sm = max(b["side_mid_db"] for b in highs)
+        if hf_sm > -6.0 or hf_corr < 0.2:
+            out.append(("check", f"Highs already sit off-centre (correlation {hf_corr:+.2f}, "
+                                 f"side/mid {hf_sm:+.1f} dB above 6 kHz). Widening would pile side "
+                                 f"onto side and make the top end hollow in mono."))
+
+    loss = r.get("mono_loss_db", 0.0)
+    if loss < -3.0:
+        out.append(("issue", f"Folding to mono costs {abs(loss):.1f} dB. Club systems and phone "
+                             f"speakers will hear a thinner track."))
+    elif loss < -1.0:
+        out.append(("check", f"Folding to mono costs {abs(loss):.1f} dB."))
+
+    bass = next((b for b in r.get("bands", []) if b["name"] == "20-120 Hz"), None)
+    if bass and bass["corr"] < 0.7:
+        out.append(("check", f"Low end is not centred (correlation {bass['corr']:+.2f} below 120 Hz). "
+                             f"Mono-ing the bass will tighten it."))
+
+    inst = r.get("hf_phase_instability", 0.0)
+    if inst > 0.30:
+        out.append(("issue", f"Stereo image swings in the 10-18 kHz band (spread {inst:.2f}). "
+                             f"That is the phaser-like signature of generated highs. "
+                             f"Widening will amplify it."))
+    elif inst > 0.18:
+        out.append(("check", f"Some movement in the high-frequency stereo image (spread {inst:.2f})."))
+
+    tp = r.get("true_peak_dbtp")
+    if tp is not None and tp > -0.1:
+        out.append(("check", f"True peak at {tp:+.2f} dBTP. Lossy encoders will clip it."))
+    if r.get("clipped_runs", 0) > 0:
+        out.append(("check", f"{r['clipped_runs']} clipped runs already in the source."))
+
+    crest = r.get("crest_db")
+    if crest is not None and crest < 6.0:
+        out.append(("check", f"Crest factor is {crest:.1f} dB. The source is already squashed, "
+                             f"so go easy on the compressor and clipper."))
+
+    if abs(r.get("dc_offset", 0.0)) > 1e-3:
+        out.append(("check", f"DC offset of {r['dc_offset']:+.4f} eats headroom."))
+
+    lufs = r.get("lufs")
+    if lufs is not None:
+        out.append(("ok", f"Integrated loudness: {lufs:.1f} LUFS."))
+    return out
+
+
+def _build_suggestions(r: dict) -> list:
+    """Settings worth trying, derived from the measurements."""
+    s = []
+    bl = r.get("band_limit", {})
+    if bl.get("brickwall"):
+        s.append("HF refinement: keep it at 0.3 or below. There is nothing above the wall to smooth.")
+    inst = r.get("hf_phase_instability", 0.0)
+    corr = r.get("correlation")
+    highs = [b for b in r.get("bands", []) if b["name"] in ("6-12 kHz", "12 kHz+")]
+    hf_wide = bool(highs) and (max(b["side_mid_db"] for b in highs) > -6.0
+                               or min(b["corr"] for b in highs) < 0.2)
+    if inst > 0.18 or (corr is not None and corr < 0.3) or hf_wide:
+        s.append("Stereo width: stay at or under 1.1, the top end is already spread.")
+    elif corr is not None and corr > 0.7:
+        s.append("Stereo width: 1.3 to 1.4 is safe, the image is tight.")
+    bass = next((b for b in r.get("bands", []) if b["name"] == "20-120 Hz"), None)
+    if bass and bass["corr"] < 0.7:
+        s.append("Mid/Side EQ: raise it to 0.5, it recentres the low end.")
+    if (r.get("crest_db") or 99) < 6.0:
+        s.append("Multiband and glue: 0.2 to 0.3, and soft clipper at 0.1. The source is already dense.")
+    lufs = r.get("lufs")
+    if lufs is not None and lufs > -13.0:
+        s.append(f"Source already sits at {lufs:.1f} LUFS: normalising to -14 will turn it down.")
+    return s
+
+
+def make_analysis_figure(report: dict):
+    """Average spectrum with the detected wall, plus per-band L/R correlation."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    f, db = report.get("_freqs"), report.get("_spectrum_db")
+    bands = report.get("bands", [])
+    fig, axes = plt.subplots(1, 2 if bands else 1, figsize=(14, 3.6), dpi=100)
+    axes = np.atleast_1d(axes)
+    fig.patch.set_facecolor("#0e1117")
+
+    ax = axes[0]
+    ax.set_facecolor("#0e1117")
+    if f is not None and db is not None:
+        ax.semilogx(f[1:], db[1:], color="#ff4b4b", linewidth=1.2)
+        cut = report.get("band_limit", {}).get("cutoff_hz")
+        if cut:
+            ax.axvline(cut, color="#ffd166", linestyle="--", linewidth=1.2)
+            ax.text(cut * 0.97, float(np.max(db)) - 5, f"{cut/1000:.1f} kHz",
+                    color="#ffd166", fontsize=9, ha="right")
+        ax.set_xlim(20, report["sample_rate"] / 2)
+        ax.set_ylim(float(np.max(db)) - 110, float(np.max(db)) + 5)
+    ax.set_title("Average spectrum", color="white", fontsize=12, fontweight="bold")
+    ax.set_xlabel("Frequency (Hz)", color="#aaa", fontsize=9)
+    ax.set_ylabel("Level (dB)", color="#aaa", fontsize=9)
+    ax.tick_params(colors="#888", labelsize=8)
+    ax.grid(True, which="both", color="#333", linewidth=0.4)
+
+    if bands:
+        ax2 = axes[1]
+        ax2.set_facecolor("#0e1117")
+        names = [b["name"] for b in bands]
+        vals = [b["corr"] for b in bands]
+        colors = ["#ff4b4b" if v < 0.3 else "#ffd166" if v < 0.7 else "#3ddc97" for v in vals]
+        ax2.bar(range(len(vals)), vals, color=colors)
+        ax2.axhline(0, color="#666", linewidth=0.8)
+        ax2.set_xticks(range(len(names)))
+        ax2.set_xticklabels(names, rotation=30, ha="right", color="#aaa", fontsize=8)
+        ax2.set_ylim(-1, 1)
+        ax2.set_title("L/R correlation per band", color="white", fontsize=12, fontweight="bold")
+        ax2.tick_params(colors="#888", labelsize=8)
+        ax2.grid(True, axis="y", color="#333", linewidth=0.4)
+
+    fig.tight_layout(pad=1.5)
+    return fig
+
+
+def format_analysis_text(report: dict) -> str:
+    """Plain-text report for the command line."""
+    marks = {"ok": "  ok   ", "check": " check ", "issue": " issue "}
+    lines = []
+    lines.append("")
+    lines.append("  SOURCE ANALYSIS")
+    lines.append("  " + "-" * 58)
+    lines.append(f"  {report['channels']} ch | {report['sample_rate']} Hz | "
+                 f"{report['duration_s']:.1f}s (analysed {report['analysed_s']:.0f}s)")
+    lufs = report.get("lufs")
+    lines.append(f"  Peak {report['peak_dbfs']:+.1f} dBFS | True peak {report['true_peak_dbtp']:+.2f} dBTP | "
+                 f"Crest {report['crest_db']:.1f} dB" + (f" | {lufs:.1f} LUFS" if lufs is not None else ""))
+    lines.append("")
+    for level, text in report.get("findings", []):
+        lines.append(f"  [{marks.get(level, level)}] {text}")
+    if report.get("suggestions"):
+        lines.append("")
+        lines.append("  SUGGESTED SETTINGS")
+        lines.append("  " + "-" * 58)
+        for s in report["suggestions"]:
+            lines.append(f"  - {s}")
+    lines.append("")
+    return "\n".join(lines)
+
+def _read_audio_bytes(raw: bytes, name: str = "") -> tuple[np.ndarray, int]:
+    """Decode audio from memory, falling back to a temp file when needed."""
+    import io
+    try:
+        return sf.read(io.BytesIO(raw), dtype="float32")
+    except Exception:
+        ext = os.path.splitext(name)[1].lower() or ".wav"
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
+            tmp.write(raw)
+            path = tmp.name
+        try:
+            return load_audio(path)
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+# ────────────────────────────────────────────────────────────
 #  MAIN PIPELINE
 # ────────────────────────────────────────────────────────────
 
@@ -887,6 +1345,54 @@ def launch_streamlit():
                 file_size_mb = len(uf.getvalue()) / (1024 * 1024)
                 st.caption(f"{uf.name}  —  {file_size_mb:.1f} MB")
         uploaded = uploaded_files[0] if len(uploaded_files) == 1 else None
+
+        # ── Source analysis (read-only diagnostic) ──
+        if uploaded_files:
+            with st.expander("Source analysis", expanded=False):
+                st.caption(
+                    "Measures what the file reveals about itself before any processing. "
+                    "Read-only: nothing is modified, tags and provenance markings are left untouched."
+                )
+                if st.button("Analyse source", use_container_width=True, key="btn_analyse"):
+                    target = uploaded_files[0]
+                    with st.spinner(f"Analysing {target.name}..."):
+                        raw = target.getvalue()
+                        adata, asr = _read_audio_bytes(raw, target.name)
+                        rep = analyze_source(adata, asr)
+                        rep["_tags"] = read_container_metadata(raw)
+                        rep["_name"] = target.name
+                        st.session_state.analysis = rep
+
+                rep = st.session_state.get("analysis")
+                if rep:
+                    st.markdown(f"**{rep['_name']}**")
+                    am1, am2, am3 = st.columns(3)
+                    am1.metric("True peak", f"{rep['true_peak_dbtp']:+.2f} dBTP")
+                    am2.metric("Crest", f"{rep['crest_db']:.1f} dB")
+                    am3.metric("Loudness", f"{rep['lufs']:.1f} LUFS" if rep.get("lufs") is not None else "n/a")
+                    try:
+                        st.pyplot(make_analysis_figure(rep), use_container_width=True)
+                    except Exception:
+                        pass
+                    for level, text in rep.get("findings", []):
+                        if level == "issue":
+                            st.warning(text)
+                        elif level == "check":
+                            st.info(text)
+                        else:
+                            st.caption(text)
+                    if rep.get("suggestions"):
+                        st.markdown("**Suggested settings**")
+                        for line in rep["suggestions"]:
+                            st.caption(f"- {line}")
+                    tags = rep.get("_tags") or {}
+                    if tags:
+                        st.markdown("**Embedded tags**")
+                        st.caption(" | ".join(f"{k}: {v}" for k, v in list(tags.items())[:10]))
+                    st.caption(
+                        "Generated tracks carry provenance markings so platforms and listeners can "
+                        "identify them. TrackWasher reads them and leaves them in place."
+                    )
 
         st.markdown("---")
 
@@ -1266,12 +1772,34 @@ elif __name__ == "__main__":
     parser.add_argument("--lufs", type=float, default=None, help="Target LUFS (e.g. -14)")
     parser.add_argument("--preset", type=str, default=None, choices=["suno", "udio", "generic", "light"],
                         help="Apply a generator preset")
+    parser.add_argument("--analyze", action="store_true",
+                        help="Print a source analysis report and exit "
+                             "(or analyse then process if an output file is given)")
     parser.add_argument("--disable", nargs="+", default=[],
                         choices=["phase", "stereo", "hf", "harmonic", "jitter", "noise",
                                  "multiband", "tape", "glue", "mseq", "clip", "lufs"],
                         help="Disable specific processing stages")
 
     args = parser.parse_args()
+
+    if args.analyze and args.input:
+        _audio, _sr = load_audio(args.input)
+        _rep = analyze_source(_audio, _sr)
+        try:
+            with open(args.input, "rb") as _fh:
+                _rep["_tags"] = read_container_metadata(_fh.read(4 * 1024 * 1024))
+        except OSError:
+            _rep["_tags"] = {}
+        print(format_analysis_text(_rep))
+        if _rep["_tags"]:
+            print("  EMBEDDED TAGS")
+            print("  " + "-" * 58)
+            for _k, _v in list(_rep["_tags"].items())[:12]:
+                print(f"  {_k}: {_v}")
+            print("")
+        if not args.output:
+            sys.exit(0)
+
 
     if args.input and args.output:
         if args.preset:
