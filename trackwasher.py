@@ -1,6 +1,6 @@
 # ============================================================
 #  trackwasher.py  —  Pre-mastering & audio enhancement for AI-generated music
-#  Version 3.8
+#  Version 3.9
 #
 #  INSTALL:
 #    pip install numpy scipy soundfile streamlit pyloudnorm matplotlib pydub
@@ -49,7 +49,7 @@ import sys
 import os
 import tempfile
 
-__version__ = "3.8"
+__version__ = "3.9"
 
 
 # ────────────────────────────────────────────────────────────
@@ -1197,6 +1197,8 @@ AIR_MIN_DROP_DB = 12.0     # dosage scale: 0 at this drop...
 AIR_FULL_DROP_DB = 40.0    # ...and 1 at or above this one
 BASS_MONO_HZ = 120.0
 SIDE_HF_SPLIT_HZ = 8000.0
+WIDTH_GUARD_BAND_HZ = (200.0, 5000.0)   # where vocals and leads live: the band the guard listens to
+WIDTH_GUARD_CEILING_DB = -3.0   # widening stops once Side gets this close to Mid in that band
 DRIFT_MAX_PITCH_DEV = 0.0018    # 0.18 % at full intensity, cassette-deck territory
 DRIFT_CHANNEL_LAG_S = 0.0028    # right channel follows the same drift 2.8 ms later:
                                 # the channels part by at most 5 microseconds
@@ -1383,14 +1385,38 @@ def _steady_side_hf(mid: np.ndarray, side: np.ndarray, sr: int, strength: float)
     return side_low + side_hf * gain
 
 
+def _width_guard(mid: np.ndarray, side: np.ndarray, sr: int, width: float) -> np.ndarray | None:
+    """Width to apply at each instant, between 1 and `width`.
+
+    Follows the Side-to-Mid level in the vocal band over ~150 ms. The full
+    width is applied while the widened Side stays under the ceiling; as the
+    Side of the source nears it, the width falls back to 1. Where the source
+    is already wider than the ceiling nothing is added, and nothing is taken
+    away either: the guard never narrows what the mix had.
+    Returns None when there is nothing to guard (no widening asked).
+    """
+    if width <= 1.0 or mid.size < sr // 10:
+        return None
+    low, high = WIDTH_GUARD_BAND_HZ
+    env_m = _smooth_envelope(_band_filter(mid, sr, low, high), sr, 6.0)
+    env_s = _smooth_envelope(_band_filter(side, sr, low, high), sr, 6.0)
+    ceiling = 10.0 ** (WIDTH_GUARD_CEILING_DB / 20.0)
+    gain = np.clip(ceiling * env_m / (env_s + 1e-9), 1.0, width)
+    gain[env_m + env_s < 1e-5] = width      # silence: nothing to protect
+    return gain
+
+
 def adaptive_stereo(audio: np.ndarray, sample_rate: int, width: float = 1.3,
-                    report: dict | None = None) -> np.ndarray:
+                    report: dict | None = None, info: dict | None = None) -> np.ndarray:
     """Analysis-guided Mid/Side stage (replaces the fixed widening).
 
     1. Side removed below 120 Hz: the low end is mono.
     2. Side steadied above 8 kHz, as much as the measured HF instability calls for.
-    3. Width applied, capped when the source highs are already decorrelated.
-    Without a report it only does 1 and 3 with the width as given.
+    3. Width applied, capped when the source highs are already decorrelated,
+       and held back moment by moment where the Side already rivals the Mid
+       in the vocal band (mono fold-down would hollow those passages out).
+    Without a report it does 1 and 3 with the width as given.
+    `info`, when given, receives how long the width guard held the width back.
     """
     if audio.ndim < 2 or audio.shape[1] < 2:
         return audio
@@ -1403,7 +1429,16 @@ def adaptive_stereo(audio: np.ndarray, sample_rate: int, width: float = 1.3,
 
     _, side = _zero_phase_split(side, sample_rate, BASS_MONO_HZ)
     side = _steady_side_hf(mid, side, sample_rate, plan["side_smoothing"])
-    side = side * plan["width"]
+    gain = _width_guard(mid, side, sample_rate, plan["width"])
+    if gain is None:
+        side = side * plan["width"]
+    else:
+        side = side * gain
+        if info is not None:
+            span = plan["width"] - 1.0
+            info["guard_seconds"] = float(np.count_nonzero(gain < plan["width"] - 0.05 * span)) / sample_rate
+            info["guard_full_seconds"] = float(np.count_nonzero(gain < 1.0 + 0.05 * span)) / sample_rate
+            info["guard_mean_width"] = float(np.mean(gain))
 
     result = np.empty(audio.shape, dtype=np.float64)
     result[:, 0] = mid + side
@@ -1874,6 +1909,7 @@ def wash_track(
         analysis = analyze_source(audio, sr)
     band_limit = analysis.get("band_limit")
     stereo_plan = plan_stereo(analysis, stereo_width)
+    stereo_info = {}
     hf_requested = hf_intensity
 
     def stage_on(key: str) -> bool:
@@ -1921,7 +1957,8 @@ def wash_track(
         # (key, display_name, processing_function)
         # Audio enhancement
         ("phase",     "Stereo depth",         lambda a: phase_decorrelation(a, sr, intensity=phase_intensity)),
-        ("stereo",    "Adaptive stereo",      lambda a: adaptive_stereo(a, sr, width=stereo_width, report=analysis)),
+        ("stereo",    "Adaptive stereo",      lambda a: adaptive_stereo(a, sr, width=stereo_width, report=analysis,
+                                                                info=stereo_info)),
         ("hf",        "HF refinement",        lambda a: hf_artifact_smoothing(a, sr, intensity=hf_intensity)),
         ("air",       "Air restoration",      lambda a: air_restoration(a, sr, intensity=air_intensity, band_limit=band_limit)),
         ("harmonic",  "Harmonic enrichment",  lambda a: harmonic_enrichment(a, intensity=harmonic_intensity)),
@@ -1981,6 +2018,9 @@ def wash_track(
         width_note += f"; mono below {BASS_MONO_HZ:.0f} Hz"
         if stereo_plan["side_smoothing"] > 0:
             width_note += f"; HF side steadying {stereo_plan['side_smoothing']:.0%}"
+        if stereo_info.get("guard_seconds", 0.0) >= 0.05:
+            width_note += (f"; width held back for {stereo_info['guard_seconds']:.1f} s where the Side "
+                           f"already rivals the Mid (average width {stereo_info['guard_mean_width']:.2f})")
         hf_note = f"{hf_intensity:.2f}"
         if hf_intensity < hf_requested:
             hf_note = (f"{hf_requested:.2f} lowered to {hf_intensity:.2f} "

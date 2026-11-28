@@ -78,7 +78,7 @@ Always check your output in mono if it will be played on:
 - Some Bluetooth speakers
 - PA systems in mono configuration
 
-The Adaptive Stereo stage removes the side below 120 Hz and caps the width when the source highs are already decorrelated, and the Mid/Side EQ stage tightens bass in the center. Still test mono playback if stereo width is above 1.5.
+The Adaptive Stereo stage removes the side below 120 Hz and caps the width when the source highs are already decorrelated, stops widening in the passages where the Side already comes close to the Mid in the vocal band, and the Mid/Side EQ stage tightens bass in the center. Still test mono playback if stereo width is above 1.5.
 
 ## Read the Analysis First
 

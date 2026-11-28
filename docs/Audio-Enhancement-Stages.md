@@ -33,7 +33,8 @@ Before the chain runs, TrackWasher analyses the source: where the spectrum stops
 - Side removed below 120 Hz with a zero-phase crossover: the low end is mono
 - Side steadied above 8 kHz: the side-to-mid level ratio is tracked over about 100 ms and the side is pulled back (up to 9 dB, never boosted) when it surges above its usual ratio. The strength follows the measured high-frequency instability and is zero on a stable source
 - Width cap from the analysis: 1.0 when high-frequency correlation is at 0 or the image is very unstable, 1.1 when the highs are already wide or the overall correlation is under 0.3, no cap on a tight source
-- The CLI prints the width applied and the reason for the cap
+- Width guard, moment by moment: the Side-to-Mid level between 200 Hz and 5 kHz (vocals, leads) is followed over about 150 ms. The full width is applied while the widened Side stays 3 dB under the Mid; as the source nears that ceiling the width falls back to 1.0. Passages that are already wider than that are left exactly as they were: the guard never narrows the source, it only stops adding to it. This keeps the mono fold-down from hollowing out the wide passages
+- The CLI prints the width applied and the reason for the cap; the report says for how long the guard held the width back
 - Auto-normalizes if clipping occurs
 
 **Recommended range:** 1.1 - 1.6. On a source with decorrelated highs the stage will lower the value by itself. Always test mono playback if distributing widely.

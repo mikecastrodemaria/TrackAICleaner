@@ -7,7 +7,7 @@ AI music platforms like Suno and Udio produce impressive results, but the raw ou
 [![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://trackaicleaner.streamlit.app)
 [![Try it online](https://img.shields.io/badge/Try%20it%20online-trackaicleaner.streamlit.app-FF4B4B?logo=streamlit&logoColor=white)](https://trackaicleaner.streamlit.app)
 
-![Version](https://img.shields.io/badge/Version-3.8-purple)
+![Version](https://img.shields.io/badge/Version-3.9-purple)
 ![Python](https://img.shields.io/badge/Python-3.9%2B-blue)
 ![License](https://img.shields.io/badge/License-CC%20BY--NC%204.0-green)
 
@@ -20,7 +20,7 @@ AI music platforms like Suno and Udio produce impressive results, but the raw ou
 | Stage | What it does | Why it matters |
 |---|---|---|
 | **Stereo Depth** | Opens a small L/R phase offset in the midrange, level-neutral | Adds depth without touching the tonal or left/right balance |
-| **Adaptive Stereo** | Mono below 120 Hz, steadier high-frequency side, width capped by the analysis | Widens only as far as the source can take, and keeps the mix mono-compatible |
+| **Adaptive Stereo** | Mono below 120 Hz, steadier high-frequency side, width capped by the analysis and held back moment by moment where the Side already rivals the Mid | Widens only as far as the source can take, and keeps the mix mono-compatible |
 | **HF Refinement** | Evens out harsh bursts above 12kHz, average level kept | Smoother top end without losing brightness |
 | **Air Restoration** | Rebuilds harmonics above the detected band limit | Gives back the top octave that many generated tracks are missing |
 | **Harmonic Enrichment** | Adds subtle even harmonics | Brings analog warmth and musical richness |
