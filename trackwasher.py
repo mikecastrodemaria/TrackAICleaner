@@ -2229,7 +2229,8 @@ def launch_streamlit():
     """, unsafe_allow_html=True)
 
     st.markdown('<p class="main-title">TrackWasher</p>', unsafe_allow_html=True)
-    st.markdown('<p class="subtitle">Pre-mastering & audio enhancement for AI-generated music</p>', unsafe_allow_html=True)
+    st.markdown(f'<p class="subtitle">Pre-mastering & audio enhancement for AI-generated music'
+                f' &nbsp;·&nbsp; v{__version__}</p>', unsafe_allow_html=True)
 
     col_left, col_right = st.columns([1, 1], gap="large")
 
