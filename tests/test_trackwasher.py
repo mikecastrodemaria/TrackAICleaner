@@ -110,3 +110,23 @@ def test_wash_track_end_to_end(tmp_path):
     text = report.read_text()
     assert "Adaptive stereo" in text and tw.__version__ in text
     assert (tmp_path / "out_report.png").exists()
+
+
+def report_with_presence(corr):
+    bands = [{"name": name, "corr": 0.9, "side_mid_db": -15.0} for name, _, _ in tw.ANALYSIS_BANDS]
+    next(b for b in bands if b["name"] == "2-6 kHz")["corr"] = corr
+    return {"correlation": 0.9, "bands": bands, "hf_phase_instability": 0.05, "band_limit": {"cutoff_hz": 20000.0}}
+
+
+def test_stereo_depth_follows_presence_correlation():
+    assert tw.plan_phase(None, 0.7)["intensity"] == pytest.approx(0.7)
+    assert tw.plan_phase(report_with_presence(0.85), 0.7)["intensity"] == pytest.approx(0.7)
+    assert tw.plan_phase(report_with_presence(0.55), 0.7)["intensity"] == pytest.approx(0.7 * 0.65)
+    assert tw.plan_phase(report_with_presence(0.10), 0.7)["intensity"] == pytest.approx(0.7 * tw.DEPTH_FLOOR)
+
+
+def test_width_capped_by_presence_correlation():
+    assert tw.plan_stereo(report_with_presence(0.85), 1.4)["width"] == pytest.approx(1.4)
+    assert tw.plan_stereo(report_with_presence(0.60), 1.4)["width"] == pytest.approx(1.2)
+    plan = tw.plan_stereo(report_with_presence(0.40), 1.4)
+    assert plan["width"] == pytest.approx(1.0) and "2-6 kHz" in plan["reason"]

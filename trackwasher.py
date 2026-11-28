@@ -1,6 +1,6 @@
 # ============================================================
 #  trackwasher.py  —  Pre-mastering & audio enhancement for AI-generated music
-#  Version 3.9
+#  Version 3.10
 #
 #  INSTALL:
 #    pip install numpy scipy soundfile streamlit pyloudnorm matplotlib pydub
@@ -49,7 +49,7 @@ import sys
 import os
 import tempfile
 
-__version__ = "3.9"
+__version__ = "3.10"
 
 
 # ────────────────────────────────────────────────────────────
@@ -1206,6 +1206,11 @@ DC_BLOCK_HZ = 10.0
 DEFAULT_SILENCE_S = 3.0         # silence ensured before and after the music at export
 SILENCE_THRESHOLD_DB = -70.0    # anything under this counts as silence already there
 DEFAULT_SUFFIX = "_washed"
+PRESENCE_FREE_CORR = 0.75       # 2-6 kHz correlation at or above this: no width cap from that band
+PRESENCE_TIGHT_CORR = 0.50      # ...at or below this one: no widening at all
+DEPTH_FULL_CORR = 0.75          # 2-6 kHz correlation at or above this: stereo depth as set
+DEPTH_LOW_CORR = 0.35           # ...at or below this one: stereo depth at its floor
+DEPTH_FLOOR = 0.30              # share of the setting kept on a source already that wide
 HF_DARK_BALANCE_DB = -10.0      # 6-12 kHz this far under 500 Hz-2 kHz reads as a dark source
 HF_DARK_INTENSITY = 0.30        # HF refinement starting point for a dark source
 
@@ -1345,6 +1350,11 @@ def plan_stereo(report: dict | None, width: float) -> dict:
         if hf_sm > -6.0:
             lower(1.1, f"HF side/mid {hf_sm:+.1f} dB")
 
+    presence = next((b for b in report.get("bands", []) if b["name"] == "2-6 kHz"), None)
+    if presence is not None and presence["corr"] < PRESENCE_FREE_CORR:
+        lower(float(np.interp(presence["corr"], [PRESENCE_TIGHT_CORR, PRESENCE_FREE_CORR], [1.0, 1.5])),
+              f"2-6 kHz correlation {presence['corr']:+.2f}")
+
     inst = float(report.get("hf_phase_instability") or 0.0)
     if inst > 0.30:
         lower(1.0, f"HF image instability {inst:.2f}")
@@ -1457,6 +1467,24 @@ def dark_profile(report: dict | None) -> bool:
 def plan_hf(report: dict | None, intensity: float) -> float:
     """HF refinement starting point: no more than 0.30 on a source that is already dark."""
     return min(intensity, HF_DARK_INTENSITY) if dark_profile(report) else intensity
+
+
+def plan_phase(report: dict | None, intensity: float) -> dict:
+    """Stereo depth actually applied, lowered when the presence band is already wide.
+
+    The stage decorrelates the midrange. A source whose 2-6 kHz band is
+    already loosely correlated has that depth, and adding more only costs
+    mono compatibility: the setting is scaled from 100 % at a correlation of
+    0.75 down to 30 % at 0.35. Without a report the setting is used as given.
+    """
+    plan = {"requested": float(intensity), "intensity": float(intensity), "corr": None}
+    band = next((b for b in (report or {}).get("bands", []) if b["name"] == "2-6 kHz"), None)
+    if band is None or band.get("corr") is None:
+        return plan
+    plan["corr"] = float(band["corr"])
+    scale = float(np.interp(plan["corr"], [DEPTH_LOW_CORR, DEPTH_FULL_CORR], [DEPTH_FLOOR, 1.0]))
+    plan["intensity"] = float(intensity) * scale
+    return plan
 
 
 def ensure_silence(audio: np.ndarray, sample_rate: int, seconds: float) -> tuple[np.ndarray, float, float]:
@@ -1908,6 +1936,8 @@ def wash_track(
     if analysis is None:
         analysis = analyze_source(audio, sr)
     band_limit = analysis.get("band_limit")
+    phase_plan = plan_phase(analysis, phase_intensity)
+    phase_lowered = phase_plan["intensity"] < phase_plan["requested"] - 0.005
     stereo_plan = plan_stereo(analysis, stereo_width)
     stereo_info = {}
     hf_requested = hf_intensity
@@ -1915,6 +1945,9 @@ def wash_track(
     def stage_on(key: str) -> bool:
         return enabled_stages is None or enabled_stages.get(key, True)
 
+    if verbose and stage_on("phase") and phase_lowered:
+        print(f"  Depth    : {phase_plan['requested']:.2f} lowered to {phase_plan['intensity']:.2f} "
+              f"(2-6 kHz correlation already at {phase_plan['corr']:+.2f})")
     if verbose and stage_on("stereo"):
         if stereo_plan["cap"] is not None and stereo_plan["width"] < stereo_plan["requested"]:
             print(f"  Stereo   : width {stereo_plan['requested']:.2f} capped to "
@@ -1956,7 +1989,7 @@ def wash_track(
     steps = [
         # (key, display_name, processing_function)
         # Audio enhancement
-        ("phase",     "Stereo depth",         lambda a: phase_decorrelation(a, sr, intensity=phase_intensity)),
+        ("phase",     "Stereo depth",         lambda a: phase_decorrelation(a, sr, intensity=phase_plan["intensity"])),
         ("stereo",    "Adaptive stereo",      lambda a: adaptive_stereo(a, sr, width=stereo_width, report=analysis,
                                                                 info=stereo_info)),
         ("hf",        "HF refinement",        lambda a: hf_artifact_smoothing(a, sr, intensity=hf_intensity)),
@@ -2035,7 +2068,9 @@ def wash_track(
         if drift_intensity > 0:
             drift_note = f"{drift_intensity:.2f}; pitch drift up to {DRIFT_MAX_PITCH_DEV * min(drift_intensity, 1.0):.3%}"
         stage_notes = {
-            "phase": note("phase", f"{phase_intensity:.2f}"),
+            "phase": note("phase", f"{phase_plan['requested']:.2f}" + (
+                f" lowered to {phase_plan['intensity']:.2f} "
+                f"(2-6 kHz correlation already at {phase_plan['corr']:+.2f})" if phase_lowered else "")),
             "stereo": note("stereo", width_note),
             "hf": note("hf", hf_note),
             "air": note("air", air_note),

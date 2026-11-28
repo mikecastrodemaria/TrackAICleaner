@@ -51,7 +51,7 @@ python trackwasher.py <input> <output> [options]
 | `--silence` | seconds, default 3 | Silence ensured before and after the music. Only what is missing is added; `0` leaves the file as it is |
 | `--no-report` | | Do not write the processing report |
 
-Before processing, the CLI prints what the analysis decided: the width applied and why it was capped, the strength of the high-frequency side steadying, any lowering of the HF refinement on a dark source, and the air dosage.
+Before processing, the CLI prints what the analysis decided: any lowering of the stereo depth, the width applied and why it was capped, the strength of the high-frequency side steadying, any lowering of the HF refinement on a dark source, and the air dosage.
 
 ## Processing report
 
