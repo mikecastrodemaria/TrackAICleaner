@@ -1,15 +1,21 @@
 # TrackAICleaner
 
-Pre-mastering and audio enhancement for AI-generated music.
+**Make your Suno and Udio tracks release-ready, free, right in your browser.**
 
-AI music platforms like Suno and Udio produce impressive results, but the raw output often needs polish before it's ready for release. TrackWasher bridges the gap between AI generation and professional-quality audio with a 14-stage processing chain — steadying the stereo image, rebuilding missing air, adding analog warmth, humanizing timing, and delivering broadcast-ready loudness. The source is analysed first, and the measurements steer the stereo and air stages.
+Pre-mastering and audio enhancement for AI-generated music. The app inside this repo is called **TrackWasher**.
 
-[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://trackaicleaner.streamlit.app)
 [![Try it online](https://img.shields.io/badge/Try%20it%20online-trackaicleaner.streamlit.app-FF4B4B?logo=streamlit&logoColor=white)](https://trackaicleaner.streamlit.app)
-
 ![Version](https://img.shields.io/badge/Version-3.10-purple)
 ![Python](https://img.shields.io/badge/Python-3.9%2B-blue)
 ![License](https://img.shields.io/badge/License-CC%20BY--NC%204.0-green)
+
+![Spectrogram of the same Suno excerpt before and after TrackWasher: the raw render stops dead at 18 kHz, the washed one has its air back above it](docs/media/spectrogram-before-after.png)
+
+<!-- VIDEO: drag docs/media/before-after.mp4 into the GitHub README editor and paste the generated link here to get an inline player with sound. -->
+
+**Hear it:** [before](docs/media/bouncy-beat-before.mp3) / [after](docs/media/bouncy-beat-after.mp3) (12 s excerpt of a Suno track, `--preset suno`, loudness-matched so the louder file does not win by default) · [video with live spectrum](docs/media/before-after.mp4)
+
+AI music platforms like Suno and Udio produce impressive results, but the raw output often needs polish before it's ready for release. TrackWasher bridges the gap between AI generation and professional-quality audio with a 14-stage processing chain: steadying the stereo image, rebuilding missing air, adding analog warmth, humanizing timing, and delivering broadcast-ready loudness. The source is analysed first, and the measurements steer the stereo and air stages.
 
 ---
 
@@ -44,6 +50,12 @@ All stages have adjustable intensity (0.0 to 1.0). Defaults are tuned for transp
 ---
 
 ## Quick Start
+
+### Try it online (no install)
+
+Open **[trackaicleaner.streamlit.app](https://trackaicleaner.streamlit.app)**, drop a WAV, FLAC or MP3, pick your platform preset, click **Wash Track**. The free hosting is shared, so long tracks or big batches run faster on a local install.
+
+![TrackWasher web UI: upload, source analysis, preset, and the processing chain](docs/media/streamlit-ui.png)
 
 ### One-Click Install with Pinokio
 
