@@ -250,6 +250,7 @@ See the [`docs/`](docs/) folder for detailed documentation:
 - [Presets Guide](docs/Presets-Guide.md) — how to choose and customize presets
 - [CLI Reference](docs/CLI-Reference.md) — all flags and examples
 - [Tips & Best Practices](docs/Tips-&-Best-Practices.md) — recommended settings for common scenarios
+- [2026 AI Audio Provenance Benchmark & CLI](https://github.com/VoxErase/ai-audio-provenance-benchmark-2026) — external read-only MIT Python 3.8+ container/spectral verifier (C2PA JUMBF UUIDs, ITU-R BS.1770-4 LUFS, 16 kHz Nyquist shelves) and 120-clip CC-BY-4.0 false-positive dataset
 
 ---
 
